@@ -1,0 +1,23 @@
+# Build outputs
+/target/
+/dist/
+/host/.gradle/
+/host/build/
+/host/app/build/
+/host/hiddenapi-stubs/build/
+
+# Local IDE / OS / tool artifacts
+.idea/
+.vscode/
+.kotlin/
+*.iml
+.DS_Store
+local.properties
+.cargo/config.toml
+
+# Temporary / generated files
+*.o
+*.zip
+*.zip.sha256
+*.log
+*.tmp

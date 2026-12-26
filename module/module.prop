@@ -1,0 +1,6 @@
+id=ksuprompt
+name=KsuPrompt
+version=v0.1.0
+versionCode=1
+author=Ujhhgtg
+description=Async KernelSU su authorization notifications via eBPF kprobes and Vector-style Zygisk system_server bridge

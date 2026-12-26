@@ -1,0 +1,19 @@
+[package]
+name = "ksuprompt-supervisor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ksupromptd"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+ksu-uapi.workspace = true
+ksuprompt-ebpf.workspace = true
+ksuprompt-proto.workspace = true
+libc.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true

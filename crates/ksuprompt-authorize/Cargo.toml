@@ -1,0 +1,16 @@
+[package]
+name = "ksuprompt-authorize"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ksuprompt-authorize"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+ksu-uapi.workspace = true
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true

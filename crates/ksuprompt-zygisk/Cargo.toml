@@ -1,0 +1,12 @@
+[package]
+name = "ksuprompt-zygisk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "ksuprompt_zygisk"
+crate-type = ["cdylib"]
+
+[dependencies]
+libc.workspace = true

@@ -44,7 +44,7 @@ jobs:
       - name: Shell syntax check
         run: |
           for f in module/*.sh scripts/*.sh; do
-            sh -n "$f"
+            bash -n "$f"
           done
 
       - name: Rust tests

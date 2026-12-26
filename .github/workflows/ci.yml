@@ -42,7 +42,7 @@ jobs:
       - name: Shell script syntax check
         run: |
           for f in module/*.sh scripts/*.sh; do
-            sh -n "$f"
+            bash -n "$f"
           done
 
       - name: Rust unit tests (includes eBPF compile & ELF reloc check)

@@ -12,6 +12,7 @@ When an unauthorized app attempts to execute `/system/bin/su`, **KsuPrompt** obs
 
 - **Zero target-app injection & zero companion APK**: Ships as a single KernelSU/Zygisk module ZIP with no extra installed app.
 - **Universal eBPF observer**: Uses an eBPF object attached to `__arm64_sys_execve` and `__arm64_sys_execveat` with a zero-dependency ELF/BPF loader. Works on stock ARM64 GKI 5.10–6.12+ kernels without `CONFIG_FTRACE_SYSCALLS`, BTF/CO-RE, or per-KMI builds.
+- **Optional Magisk-style root grant Toasts**: Dynamically attaches `kprobe`/`kretprobe` on `commit_creds` only when enabled, displaying a Toast (`<App> was granted superuser rights`) when an authorized app transitions to UID 0, with optional per-UID deduplication.
 - **Native KernelSU profile compatibility**: Grants root through a short-lived child process that switches to the KernelSU Manager UID, writes a Manager-compatible `app_profile` v4 default root profile using Manager's `pickPrimary()` shared-UID key rules, verifies readback, and dismisses pending prompts when you grant access in the manager.
 - **Multi-user, Work Profile & Shared UID aware**: Handles full UIDs, binds prompts to exact installation identity, and persists upgrade-preserving ignore entries.
 - **Prevents ColorOS from fucking up our notifications**: Fixes notification banner not showing up despite `HIGH` notification importance on ColorOS devices.
@@ -21,8 +22,9 @@ When an unauthorized app attempts to execute `/system/bin/su`, **KsuPrompt** obs
 
 ```text
 [Unauthorized app execve("/system/bin/su")]  ──► KernelSU returns ENOENT (unchanged)
+[Optional: authorized app commit_creds → 0]  ──► Magisk-style grant Toast (when enabled)
                       │
-                      ▼ (read-only kprobe + ringbuf)
+                      ▼ (read-only kprobe/kretprobe + ringbuf)
              ksupromptd (Rust, root)
         ┌─────────────┼─────────────┐
         │             │             │
@@ -34,7 +36,7 @@ When an unauthorized app attempts to execute `/system/bin/su`, **KsuPrompt** obs
                       ▼
              ksuprompt-host (app_process, euid 1000)
                       │
-                      ▼ ("activity" Binder bridge _KSP)
+                      ▼ ("activity" Binder bridge _KSP / _KSL)
              ksuprompt-zygisk (Zygisk in system_server)
 ```
 
@@ -75,7 +77,7 @@ Tap **Action** on KsuPrompt in KernelSU Manager and expand the settings notifica
 | Setting | Default | Behavior |
 | --- | --- | --- |
 | Prefer Live Updates for su | On | Requests Android 16+ Live Updates for new authorization prompts when permitted. |
-| Show Toast on su success | Off | Shows the app name when a KernelSU-authorized app switches to UID 0. |
+| Show Toast on su success | Off | Shows a Toast when an authorized app switches to root. |
 | Suppress duplicate Toasts | Off | Shows at most one Toast per full UID every three seconds. |
 
 KsuPrompt stores `settings.json` and `ignored.json` under `/data/adb/ksuprompt/`. Upgrades preserve both files. Uninstalling the module removes them.

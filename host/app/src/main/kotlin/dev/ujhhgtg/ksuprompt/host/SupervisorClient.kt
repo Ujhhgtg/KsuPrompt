@@ -24,7 +24,7 @@ class SupervisorClient(
     companion object {
         private const val TAG = "KsuPromptIpc"
         private const val SOCKET_NAME = "ksuprompt_ipc_v1"
-        private const val PROTOCOL_VERSION = 2
+        private const val PROTOCOL_VERSION = 3
         private const val MAX_FRAME_LEN = 256 * 1024
     }
 
@@ -72,6 +72,12 @@ class SupervisorClient(
                 put("action_token", actionToken)
             }
         )
+    }
+
+    fun saveSettings(draft: SettingsDraft) {
+        val settings = JSONObject()
+        for (item in Setting.entries) settings.put(item.key, draft[item])
+        sendJson(JSONObject().put("type", "save_settings").put("settings", settings))
     }
 
     private fun sendJson(obj: JSONObject) {
@@ -196,6 +202,18 @@ class SupervisorClient(
                     sendJson(reply)
                 }
             }
+            "show_settings" -> {
+                val settings = msg.getJSONObject("settings")
+                notifications.openSettings(SettingsDraft(Setting.entries.associateWith { settings.getBoolean(it.key) }))
+            }
+            "settings_saved" -> notifications.settingsSaved(msg.getBoolean("success"))
+            "show_root_toast" -> {
+                val uid = msg.getInt("uid")
+                queryExecutor.execute {
+                    val label = runCatching { PackageInspector.toastLabel(uid) }.getOrDefault("UID $uid")
+                    notifications.showToast(Strings.rootToast(label))
+                }
+            }
             "post_prompt" -> {
                 val pkgsJson = msg.optJSONArray("package_names")
                 val pkgList = buildList {
@@ -207,6 +225,7 @@ class SupervisorClient(
                 }
                 val userName = if (msg.isNull("user_name")) null else msg.optString("user_name")
                 notifications.postPrompt(
+                    preferLive = msg.getBoolean("prefer_live"),
                     promptId = msg.getLong("prompt_id"),
                     uid = msg.getInt("uid"),
                     userId = msg.getInt("user_id"),

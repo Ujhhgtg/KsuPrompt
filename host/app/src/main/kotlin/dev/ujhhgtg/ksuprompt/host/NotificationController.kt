@@ -18,9 +18,12 @@ import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.ServiceManager
 import android.util.Log
+import android.widget.Toast
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -32,17 +35,21 @@ import java.util.concurrent.Executors
 class NotificationController(
     private val onActionClicked: (actionToken: String) -> Unit,
     private val onPromptDismissed: (actionToken: String) -> Unit,
+    private val onSaveSettings: (SettingsDraft) -> Unit,
 ) {
     companion object {
         private const val TAG = "KsuPromptNotif"
         private const val CHANNEL_ID = "ksuprompt_auth"
         private const val SUBST_NAME = "KsuPrompt"
+        private const val SETTINGS_TAG = "ksuprompt:settings"
+        private const val SETTINGS_ID = 1
         private const val BRICK_PERMISSION = "android.permission.BRICK"
         private const val USER_ALL = -1
         private const val PROMPT_TIMEOUT_MS = 60L * 60 * 1000
     }
 
     private val sessionAction = "dev.ujhhgtg.ksuprompt.action.${UUID.randomUUID()}"
+    private var settingsDraft: SettingsDraft? = null
     private val callbackExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "ksuprompt-notif-cb").apply { isDaemon = true }
     }
@@ -53,7 +60,12 @@ class NotificationController(
     @Volatile
     private var lastChannelLang: Strings.Lang? = null
 
-    private val postedPrompts = ConcurrentHashMap<Long, Int>() // promptId -> postedUserId
+    private data class PostedPrompt(
+        val userId: Int,
+        val liveUpdate: Boolean,
+    )
+
+    private val postedPrompts = ConcurrentHashMap<Long, PostedPrompt>()
     private val deleteTokens = ConcurrentHashMap.newKeySet<String>()
 
     private val smallIcon: Icon by lazy { Icon.createWithBitmap(renderMonochromeShieldHashIcon()) }
@@ -73,7 +85,9 @@ class NotificationController(
             val kind = uri?.host
             if (!token.isNullOrEmpty()) {
                 callbackExecutor.execute {
-                    if (kind == "delete" || deleteTokens.remove(token)) {
+                    if (kind == "settings") {
+                        handleSetting(token)
+                    } else if (kind == "delete" || deleteTokens.remove(token)) {
                         onPromptDismissed(token)
                     } else {
                         onActionClicked(token)
@@ -276,8 +290,13 @@ class NotificationController(
         )
     }
 
-    private fun buildAction(label: String, actionToken: String, requestCode: Int): Notification.Action {
-        val pi = buildActionPendingIntent("act", actionToken, requestCode)
+    private fun buildAction(
+        label: String,
+        actionToken: String,
+        requestCode: Int,
+        kind: String = "act",
+    ): Notification.Action {
+        val pi = buildActionPendingIntent(kind, actionToken, requestCode)
         val builder = Notification.Action.Builder(null, label, pi)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setAuthenticationRequired(true)
@@ -285,7 +304,99 @@ class NotificationController(
         return builder.build()
     }
 
+    fun showToast(message: String) {
+        Handler(Looper.getMainLooper()).post {
+            runCatching {
+                Toast.makeText(SystemContext.context, message, Toast.LENGTH_SHORT).show()
+            }.onFailure { Log.w(TAG, "Could not show Toast", it) }
+        }
+    }
+
+    fun openSettings(draft: SettingsDraft) {
+        callbackExecutor.execute {
+            settingsDraft = draft
+            postSettings(draft)
+        }
+    }
+
+    private fun handleSetting(action: String) {
+        val draft = settingsDraft ?: return
+        when (action) {
+            "toggle" -> draft.toggle()
+            "next" -> draft.next()
+            "save" -> return onSaveSettings(draft)
+            "dismiss" -> {
+                settingsDraft = null
+                return
+            }
+            else -> return
+        }
+        postSettings(draft)
+    }
+
+    fun settingsSaved(success: Boolean) {
+        callbackExecutor.execute {
+            if (success) {
+                settingsDraft = null
+                SystemServices.notificationManager?.let { cancelTag(it, SETTINGS_TAG, SETTINGS_ID, 0) }
+            } else {
+                showToast(Strings.saveFailed())
+            }
+        }
+    }
+
+    private fun postSettings(draft: SettingsDraft) {
+        if (!ensureReceiverRegistered()) return
+        val lang = Strings.currentLang()
+        ensureChannelCreated(lang)
+        val nm = SystemServices.notificationManager ?: return
+        val body = draft.body(lang)
+        runCatching {
+            val notification = Notification.Builder(FakeContext(0), CHANNEL_ID)
+                .setSmallIcon(smallIcon)
+                .setContentTitle(draft.title(lang))
+                .setContentText(body)
+                .setStyle(Notification.BigTextStyle().bigText(body))
+                .setOnlyAlertOnce(true)
+                .addAction(buildAction(draft.toggleLabel(lang), "toggle", 1, "settings"))
+                .addAction(buildAction(Strings.nextAction(lang), "next", 2, "settings"))
+                .addAction(buildAction(Strings.saveAction(lang), "save", 3, "settings"))
+                .setDeleteIntent(buildActionPendingIntent("settings", "dismiss", 4))
+                .build()
+            notification.extras.putString("android.substName", SUBST_NAME)
+            nm.enqueueNotificationWithTag("android", "android", SETTINGS_TAG, SETTINGS_ID, notification, 0)
+        }.onFailure { Log.e(TAG, "Could not post settings", it) }
+    }
+
+    private fun canPostLiveUpdates(): Boolean {
+        if (Build.VERSION.SDK_INT < 36) return false
+        return runCatching {
+            val manager = SystemContext.context.getSystemService(NotificationManager::class.java) ?: return false
+            if (!manager.canPostPromotedNotifications()) return false
+            val channel = manager.getNotificationChannel(CHANNEL_ID) ?: return false
+            channel.importance > NotificationManager.IMPORTANCE_MIN
+        }.onFailure { Log.w(TAG, "Live Updates unavailable", it) }.getOrDefault(false)
+    }
+
+    private fun buildLivePrompt(builder: Notification.Builder): Notification? {
+        builder.setOngoing(true)
+        // The documented EXTRA_REQUEST_PROMOTED_ONGOING is exactly what SDK 36.1's
+        // setRequestPromotedOngoing(true) writes. The key also works on API 36 backports.
+        builder.extras.putBoolean("android.requestPromotedOngoing", true)
+        val live = builder.build()
+        if (live.hasPromotableCharacteristics()) return live
+
+        // Original API 36 requires colorization for BigTextStyle. Newer builds reject
+        // colorization, so always try the modern rules first and let the OS validate.
+        if (Build.VERSION.SDK_INT == 36) {
+            val legacy = builder.setColorized(true).build()
+            if (legacy.hasPromotableCharacteristics()) return legacy
+        }
+        return null
+    }
+
     fun postPrompt(
+        preferLive: Boolean,
         promptId: Long,
         uid: Int,
         userId: Int,
@@ -312,7 +423,7 @@ class NotificationController(
         val body = Strings.promptBody(uid, primaryLabel, primaryPackage, packageNames, lang)
         val baseCode = ((promptId and 0x0FFF_FFFFL) shl 2).toInt()
         val ctx = FakeContext(0)
-        val notif = Notification.Builder(ctx, CHANNEL_ID)
+        fun promptBuilder() = Notification.Builder(ctx, CHANNEL_ID)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(Notification.BigTextStyle().bigText(body))
@@ -325,28 +436,38 @@ class NotificationController(
             .addAction(buildAction(Strings.actionAllowRestart(lang), allowRestartAction, baseCode + 2))
             .addAction(buildAction(Strings.actionIgnore(lang), ignoreAction, baseCode + 3))
             .setDeleteIntent(buildActionPendingIntent("delete", deleteAction, baseCode + 4))
-            .build()
-            .apply {
-                @Suppress("DEPRECATION")
-                priority = Notification.PRIORITY_HIGH
-                extras.putString("android.substName", SUBST_NAME)
-            }
+            .apply { extras.putString("android.substName", SUBST_NAME) }
 
         val tag = promptTag(promptId)
         val notifId = promptNotifId(promptId)
         val enqueueUser = if (userId == 0) 0 else USER_ALL
-        val postedUser = runCatching {
-            nm.enqueueNotificationWithTag("android", "android", tag, notifId, notif, enqueueUser)
-            enqueueUser
+        fun enqueue(notification: Notification, user: Int): Int {
+            @Suppress("DEPRECATION")
+            notification.priority = Notification.PRIORITY_HIGH
+            nm.enqueueNotificationWithTag("android", "android", tag, notifId, notification, user)
+            return user
+        }
+
+        val liveUser = if (preferLive && canPostLiveUpdates()) {
+            runCatching {
+                buildLivePrompt(promptBuilder())?.let { enqueue(it, enqueueUser) }
+            }.onFailure { Log.w(TAG, "Live Update failed for prompt #$promptId", it) }.getOrNull()
+        } else null
+
+        val postedUser = liveUser ?: runCatching {
+            enqueue(promptBuilder().build(), enqueueUser)
         }.recoverCatching {
-            nm.enqueueNotificationWithTag("android", "android", tag, notifId, notif, 0)
-            0
+            if (enqueueUser == 0) throw it
+            enqueue(promptBuilder().build(), 0)
         }.onFailure {
             Log.e(TAG, "Failed to post prompt #$promptId", it)
         }.getOrNull()
 
         if (postedUser != null) {
-            postedPrompts[promptId] = postedUser
+            postedPrompts[promptId] = PostedPrompt(
+                userId = postedUser,
+                liveUpdate = liveUser != null,
+            )
         }
     }
 
@@ -370,22 +491,32 @@ class NotificationController(
             lang = lang,
         )
         val ctx = FakeContext(0)
+        val posted = postedPrompts[promptId]
+        val liveUpdate = posted?.liveUpdate == true
         val builder = Notification.Builder(ctx, CHANNEL_ID)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(Notification.BigTextStyle().bigText(body))
             .setSmallIcon(smallIcon)
             .setOnlyAlertOnce(true)
-            .setAutoCancel(true)
+            .setOngoing(liveUpdate)
+            .setAutoCancel(!liveUpdate)
         if (autoCancelMs > 0) {
             builder.setTimeoutAfter(autoCancelMs)
         }
-        val notif = builder.build().apply {
+        val standard = builder.build().apply {
             extras.putString("android.substName", SUBST_NAME)
+        }
+        val notif = if (liveUpdate) {
+            buildLivePrompt(builder)?.apply {
+                extras.putString("android.substName", SUBST_NAME)
+            } ?: standard
+        } else {
+            standard
         }
         val tag = promptTag(promptId)
         val notifId = promptNotifId(promptId)
-        val targetUser = postedPrompts[promptId] ?: if (userId == 0) 0 else USER_ALL
+        val targetUser = posted?.userId ?: if (userId == 0) 0 else USER_ALL
         runCatching {
             nm.enqueueNotificationWithTag("android", "android", tag, notifId, notif, targetUser)
         }.recoverCatching {
@@ -399,7 +530,7 @@ class NotificationController(
         val nm = SystemServices.notificationManager ?: return
         val tag = promptTag(promptId)
         val notifId = promptNotifId(promptId)
-        val targetUser = postedPrompts.remove(promptId) ?: if (userId == 0) 0 else USER_ALL
+        val targetUser = postedPrompts.remove(promptId)?.userId ?: if (userId == 0) 0 else USER_ALL
         cancelTag(nm, tag, notifId, targetUser)
         if (targetUser != 0) {
             cancelTag(nm, tag, notifId, 0)
@@ -408,14 +539,15 @@ class NotificationController(
 
     fun cancelAllPrompts() {
         val nm = SystemServices.notificationManager ?: return
+        cancelTag(nm, SETTINGS_TAG, SETTINGS_ID, 0)
         val snapshot = postedPrompts.entries.toList()
         postedPrompts.clear()
         deleteTokens.clear()
-        for ((promptId, user) in snapshot) {
+        for ((promptId, posted) in snapshot) {
             val tag = promptTag(promptId)
             val notifId = promptNotifId(promptId)
-            cancelTag(nm, tag, notifId, user)
-            if (user != 0) {
+            cancelTag(nm, tag, notifId, posted.userId)
+            if (posted.userId != 0) {
                 cancelTag(nm, tag, notifId, 0)
             }
         }

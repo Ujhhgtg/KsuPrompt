@@ -1,6 +1,6 @@
 //! Minimal, zero-dependency ELF64 little-endian parser for Clang `-target bpf` objects.
 //! Supports legacy `maps` section (`struct bpf_map_def`), `license` section, `kprobe/*`
-//! program sections, and `R_BPF_64_64` map FD relocations.
+//! and `kretprobe/*` program sections, and `R_BPF_64_64` map FD relocations.
 
 use anyhow::{Result, bail};
 
@@ -257,10 +257,13 @@ pub fn parse_bpf_elf(bytes: &[u8]) -> Result<ParsedBpfObject> {
         }
     }
 
-    // Parse `kprobe/*` program sections.
+    // Keep the section prefix to distinguish entry and return probes on the same symbol.
     let mut programs = Vec::new();
     for (idx, name) in sec_names.iter().enumerate() {
-        let Some(attach_symbol) = name.strip_prefix("kprobe/") else {
+        let Some(attach_symbol) = name
+            .strip_prefix("kprobe/")
+            .or_else(|| name.strip_prefix("kretprobe/"))
+        else {
             continue;
         };
         let hdr = &shdrs[idx];

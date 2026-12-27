@@ -38,6 +38,7 @@ object Main {
         val notifications = NotificationController(
             onActionClicked = { token -> client.sendActionClicked(token) },
             onPromptDismissed = { token -> client.sendPromptDismissed(token) },
+            onSaveSettings = { draft -> client.saveSettings(draft) },
         )
 
         if (!acquireHostLock(lockFile, notifications)) {

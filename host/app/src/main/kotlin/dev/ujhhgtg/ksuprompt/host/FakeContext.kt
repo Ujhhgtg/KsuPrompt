@@ -1,6 +1,5 @@
 package dev.ujhhgtg.ksuprompt.host
 
-import android.app.ActivityThread
 import android.app.Notification
 import android.content.ContentResolver
 import android.content.ContextWrapper
@@ -78,7 +77,7 @@ class FakeContext(
 
     override fun getResources(): Resources {
         val sysRes = runCatching {
-            ActivityThread.currentActivityThread()?.systemContext?.resources
+            SystemContext.context.resources
         }.getOrNull()
         return sysRes ?: Resources.getSystem()
     }

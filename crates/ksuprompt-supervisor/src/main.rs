@@ -2,11 +2,12 @@
 
 mod ipc;
 mod policy;
+mod settings;
 mod store;
 
 use anyhow::{Context, Result};
 use ksu_uapi::{KSU_INVALID_APPID, is_ordinary_app_uid, packages_for_appid_from_list, uid_app_id};
-use ksuprompt_ebpf::{EbpfObserver, SuAttemptEvent};
+use ksuprompt_ebpf::{EbpfObserver, SuEvent};
 use ksuprompt_proto::{HostToSupervisor, PackageEntry, PromptStatusKind, SupervisorToHost};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
@@ -21,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use crate::ipc::{HostConnection, spawn_ipc_server};
 use crate::policy::{PolicyState, PolicyTracker};
+use crate::settings::SettingsStore;
 use crate::store::{IgnoreStore, PromptInstallIdentity};
 
 const DEFAULT_DATA_DIR: &str = "/data/adb/ksuprompt";
@@ -89,6 +91,7 @@ struct SupervisorState {
     last_prompt_at: HashMap<u32, Instant>,
     pending_queries: HashMap<u64, QueryKind>,
     ignore_store: IgnoreStore,
+    settings: SettingsStore,
 }
 
 struct Supervisor {
@@ -100,9 +103,14 @@ struct Supervisor {
 }
 
 static SHUTDOWN_FLAG: AtomicBool = AtomicBool::new(false);
+static OPEN_SETTINGS: AtomicBool = AtomicBool::new(false);
 
-extern "C" fn handle_signal(_sig: libc::c_int) {
-    SHUTDOWN_FLAG.store(true, Ordering::SeqCst);
+extern "C" fn handle_signal(sig: libc::c_int) {
+    if sig == libc::SIGUSR1 {
+        OPEN_SETTINGS.store(true, Ordering::Relaxed);
+    } else {
+        SHUTDOWN_FLAG.store(true, Ordering::SeqCst);
+    }
 }
 
 struct Config {
@@ -274,6 +282,15 @@ impl Supervisor {
                     None => {}
                 }
             }
+            HostToSupervisor::SaveSettings { settings } => {
+                let result = self.state.lock().unwrap().settings.save(settings);
+                if let Err(err) = &result {
+                    log::error!("Failed saving settings: {err:#}");
+                }
+                let _ = conn.send(&SupervisorToHost::SettingsSaved {
+                    success: result.is_ok(),
+                });
+            }
             HostToSupervisor::ActionClicked { action_token } => {
                 let sup = self.clone();
                 let _ = std::thread::Builder::new()
@@ -312,9 +329,39 @@ impl Supervisor {
         }
     }
 
-    fn on_su_attempt(self: &Arc<Self>, ev: SuAttemptEvent) {
+    fn show_settings(&self) {
+        let st = self.state.lock().unwrap();
+        if let Some(conn) = &st.host
+            && st.system_context_ready
+        {
+            let msg = SupervisorToHost::ShowSettings {
+                settings: st.settings.current(),
+            };
+            if let Err(err) = conn.send(&msg) {
+                log::warn!("Failed opening settings: {err:#}");
+            }
+        } else {
+            // The module action may run while system_server is still connecting.
+            OPEN_SETTINGS.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn on_su_event(&self, ev: SuEvent) {
         let uid = ev.uid;
         if !is_ordinary_app_uid(uid) {
+            return;
+        }
+        if ev.kind == SuEvent::ROOT_TRANSITION {
+            if !self.policy.should_notify_root(uid) {
+                return;
+            }
+            let mut st = self.state.lock().unwrap();
+            if st.system_context_ready
+                && st.settings.should_toast(uid, ev.ktime_ns)
+                && let Some(conn) = &st.host
+            {
+                let _ = conn.send(&SupervisorToHost::ShowRootToast { uid });
+            }
             return;
         }
         if self.policy.is_uid_allowed(uid) {
@@ -354,7 +401,7 @@ impl Supervisor {
             uid,
             ev.pid,
             ev.comm_str(),
-            ev.syscall_kind
+            ev.kind
         );
         if let Err(e) = conn.send(&SupervisorToHost::QueryUid { req_id, uid }) {
             log::warn!("QueryUid({uid}) send failed: {e:#}");
@@ -443,6 +490,7 @@ impl Supervisor {
             Some((
                 conn,
                 SupervisorToHost::PostPrompt {
+                    prefer_live: st.settings.current().prefer_live,
                     prompt_id,
                     uid,
                     user_id,
@@ -763,6 +811,7 @@ impl Supervisor {
                 .map(|pkg| pkg.package_name.clone())
                 .collect();
             let msg = SupervisorToHost::PostPrompt {
+                prefer_live: st.settings.current().prefer_live,
                 prompt_id: p.prompt_id,
                 uid: p.uid,
                 user_id: p.user_id,
@@ -853,6 +902,7 @@ fn install_signal_handlers() {
         libc::sigemptyset(&mut sa.sa_mask);
         libc::sigaction(libc::SIGTERM, &sa, std::ptr::null_mut());
         libc::sigaction(libc::SIGINT, &sa, std::ptr::null_mut());
+        libc::sigaction(libc::SIGUSR1, &sa, std::ptr::null_mut());
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
     }
 }
@@ -948,6 +998,7 @@ fn run() -> Result<()> {
             last_prompt_at: HashMap::new(),
             pending_queries: HashMap::new(),
             ignore_store,
+            settings: SettingsStore::load(cfg.data_dir.join("settings.json")),
         }),
     });
 
@@ -998,9 +1049,26 @@ fn run() -> Result<()> {
     log::info!("ksupromptd running (uid={})", unsafe { libc::getuid() });
 
     let mut last_policy_poll = Instant::now();
+    let mut toast_requested = false;
     while !SHUTDOWN_FLAG.load(Ordering::Relaxed) {
+        if OPEN_SETTINGS.swap(false, Ordering::Relaxed) {
+            supervisor.show_settings();
+        }
         if let Some(obs) = observer.as_mut() {
-            match obs.poll_events(500, |ev| supervisor.on_su_attempt(ev)) {
+            let enabled = supervisor
+                .state
+                .lock()
+                .unwrap()
+                .settings
+                .current()
+                .root_toast;
+            if enabled != toast_requested {
+                toast_requested = enabled;
+                if let Err(err) = obs.set_root_observation(enabled) {
+                    log::warn!("Root Toast probes unavailable: {err:#}");
+                }
+            }
+            match obs.poll_events(500, |ev| supervisor.on_su_event(ev)) {
                 Ok(_) => {}
                 Err(e) => {
                     log::warn!("eBPF ringbuf poll error: {e}");

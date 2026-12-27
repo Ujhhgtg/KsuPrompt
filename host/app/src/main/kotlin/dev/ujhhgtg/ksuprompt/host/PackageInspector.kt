@@ -39,47 +39,11 @@ object PackageInspector {
 
     fun queryUidJson(reqId: Long, uid: Int): JSONObject {
         val userId = uid / PER_USER_RANGE
-        val pm = SystemServices.packageManager
         val userName = runCatching {
             SystemServices.userManager?.getUserInfo(userId)?.name
         }.getOrNull()
 
-        val pkgNames = runCatching {
-            pm?.getPackagesForUid(uid)?.toList().orEmpty()
-        }.onFailure {
-            Log.w(TAG, "getPackagesForUid($uid) failed: ${it.message}")
-        }.getOrDefault(emptyList())
-
-        val resolved = mutableListOf<ResolvedPkg>()
-        if (pm != null) {
-            val sigFlag = PackageManager.GET_SIGNING_CERTIFICATES
-            for (pkgName in pkgNames) {
-                val info = getPackageInfoCompat(pm, pkgName, sigFlag, userId) ?: continue
-                val label = resolveLabel(info)
-                val digest = computeSigningDigest(info)
-                val launchComp = resolveLauncherComponent(pm, pkgName, userId)
-                resolved.add(
-                    ResolvedPkg(
-                        packageName = pkgName,
-                        label = label,
-                        sharedUserId = info.sharedUserId,
-                        sharedUserLabel = info.sharedUserLabel,
-                        firstInstallTime = info.firstInstallTime,
-                        versionCode = info.longVersionCode,
-                        signingDigest = digest,
-                        launchComponent = launchComp,
-                    )
-                )
-            }
-        }
-
-        // Mirror KernelSU Manager SuperUserViewModel.buildGroups collator sort before pickPrimary.
-        val collator = Collator.getInstance(Locale.getDefault())
-        resolved.sortWith(
-            Comparator<ResolvedPkg> { a, b -> collator.compare(a.label, b.label) }
-                .thenBy { it.packageName }
-        )
-
+        val resolved = resolvePackages(uid, includeIdentity = true)
         val primary = pickPrimary(resolved)
 
         val pkgsJson = JSONArray()
@@ -107,6 +71,53 @@ object PackageInspector {
             put("primary_package", primary?.packageName ?: JSONObject.NULL)
             put("packages", pkgsJson)
         }
+    }
+
+    fun toastLabel(uid: Int): String {
+        val packages = resolvePackages(uid, includeIdentity = false)
+        return pickPrimary(packages)?.label ?: "UID $uid"
+    }
+
+    private fun resolvePackages(uid: Int, includeIdentity: Boolean): List<ResolvedPkg> {
+        val userId = uid / PER_USER_RANGE
+        val pm = SystemServices.packageManager
+        val pkgNames = runCatching {
+            pm?.getPackagesForUid(uid)?.toList().orEmpty()
+        }.onFailure {
+            Log.w(TAG, "getPackagesForUid($uid) failed: ${it.message}")
+        }.getOrDefault(emptyList())
+
+        val resolved = mutableListOf<ResolvedPkg>()
+        if (pm != null) {
+            val flags = if (includeIdentity) PackageManager.GET_SIGNING_CERTIFICATES else 0
+            for (pkgName in pkgNames) {
+                val info = getPackageInfoCompat(pm, pkgName, flags, userId) ?: continue
+                val label = resolveLabel(info)
+                val digest = if (includeIdentity) computeSigningDigest(info) else ""
+                val launchComp = if (includeIdentity) resolveLauncherComponent(pm, pkgName, userId) else null
+                resolved.add(
+                    ResolvedPkg(
+                        packageName = pkgName,
+                        label = label,
+                        sharedUserId = info.sharedUserId,
+                        sharedUserLabel = info.sharedUserLabel,
+                        firstInstallTime = info.firstInstallTime,
+                        versionCode = info.longVersionCode,
+                        signingDigest = digest,
+                        launchComponent = launchComp,
+                    )
+                )
+            }
+        }
+
+        // Mirror KernelSU Manager SuperUserViewModel.buildGroups collator sort before pickPrimary.
+        val collator = Collator.getInstance(Locale.getDefault())
+        resolved.sortWith(
+            Comparator<ResolvedPkg> { a, b -> collator.compare(a.label, b.label) }
+                .thenBy { it.packageName }
+        )
+
+        return resolved
     }
 
     private fun pickPrimary(apps: List<ResolvedPkg>): ResolvedPkg? {
@@ -147,10 +158,10 @@ object PackageInspector {
         val nonLocalized = appInfo.nonLocalizedLabel?.toString()
         if (!nonLocalized.isNullOrBlank()) return nonLocalized
         return runCatching {
-            val sysCtx = android.app.ActivityThread.currentActivityThread()?.systemContext
-            val pm = sysCtx?.packageManager
-            val loaded = pm?.getApplicationLabel(appInfo)?.toString()
-            if (!loaded.isNullOrBlank()) loaded else info.packageName
+            val label = SystemContext.context.packageManager.getApplicationLabel(appInfo)
+            label.toString().ifBlank { info.packageName }
+        }.onFailure {
+            Log.w(TAG, "Cannot load application label for ${info.packageName}", it)
         }.getOrDefault(info.packageName)
     }
 

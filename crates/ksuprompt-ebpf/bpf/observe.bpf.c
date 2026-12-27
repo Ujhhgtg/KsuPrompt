@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only OR MIT
 //
-// Universal ARM64 GKI 5.10+ eBPF observer for unauthorized `/system/bin/su` execve/execveat attempts.
+// ARM64 GKI 5.10+ observer for su attempts and app-to-root UID transitions.
 //
 // Why `kprobe/__arm64_sys_execve` + `kprobe/__arm64_sys_execveat` instead of
 // `tracepoint/syscalls/sys_enter_execve`:
@@ -34,6 +34,7 @@ typedef int __s32;
 
 #define SYSCALL_KIND_EXECVE 0U
 #define SYSCALL_KIND_EXECVEAT 1U
+#define EVENT_ROOT_TRANSITION 2U
 
 // Minimal ARM64 pt_regs prefix matching UAPI `struct user_pt_regs` (offset 0..248).
 struct arm64_pt_regs {
@@ -51,11 +52,11 @@ struct bpf_map_def {
     __u32 map_flags;
 };
 
-struct su_attempt_event {
+struct su_event {
     __u32 uid;
     __u32 pid;
     __u32 tid;
-    __u32 syscall_kind;
+    __u32 kind;
     __u64 ktime_ns;
     char comm[16];
 };
@@ -63,6 +64,7 @@ struct su_attempt_event {
 // BPF helper prototypes (stable Linux UAPI enum bpf_func_id).
 static void *(*const bpf_map_lookup_elem)(void *map, const void *key) = (void *)1;
 static long (*const bpf_map_update_elem)(void *map, const void *key, const void *value, __u64 flags) = (void *)2;
+static long (*const bpf_map_delete_elem)(void *map, const void *key) = (void *)3;
 static __u64 (*const bpf_ktime_get_ns)(void) = (void *)5;
 static __u64 (*const bpf_get_current_pid_tgid)(void) = (void *)14;
 static __u64 (*const bpf_get_current_uid_gid)(void) = (void *)15;
@@ -87,6 +89,19 @@ struct bpf_map_def SEC("maps") rate_limit = {
     .max_entries = 1024,
     .map_flags = 0,
 };
+
+// A missed kretprobe must not leak unbounded state. Key by thread, not by CPU.
+struct bpf_map_def SEC("maps") old_uids = {
+    .type = BPF_MAP_TYPE_LRU_HASH,
+    .key_size = sizeof(__u64),
+    .value_size = sizeof(__u32),
+    .max_entries = 1024,
+};
+
+static __always_inline int ordinary_app(__u32 uid) {
+    __u32 app_id = uid % PER_USER_RANGE;
+    return app_id >= FIRST_APP_UID && app_id <= LAST_APP_UID;
+}
 
 static __always_inline __u64 arm64_untag_user_addr(__u64 addr) {
     // On ARM64 TBI, user addresses have bit 55 == 0; clear top tag byte (bits 56..63).
@@ -115,10 +130,33 @@ static __always_inline int is_su_path(const char path[16]) {
            path[14] == '\0';
 }
 
+static __always_inline int emit_event(__u32 uid, __u32 kind, __u64 now) {
+    struct su_event *ev = bpf_ringbuf_reserve(&events, sizeof(*ev), 0);
+    if (!ev) {
+        return 0;
+    }
+
+    // Update per-UID rate limit only after ringbuf reservation succeeds.
+    if (kind != EVENT_ROOT_TRANSITION) {
+        bpf_map_update_elem(&rate_limit, &uid, &now, BPF_ANY);
+    }
+
+    __u64 pid_tgid = bpf_get_current_pid_tgid();
+    ev->uid = uid;
+    ev->pid = (__u32)(pid_tgid >> 32);
+    ev->tid = (__u32)pid_tgid;
+    ev->kind = kind;
+    ev->ktime_ns = now;
+    __builtin_memset(ev->comm, 0, sizeof(ev->comm));
+    bpf_get_current_comm(ev->comm, sizeof(ev->comm));
+
+    bpf_ringbuf_submit(ev, 0);
+    return 0;
+}
+
 static __always_inline int handle_su_attempt(__u64 raw_filename_ptr, __u32 syscall_kind) {
     __u32 uid = (__u32)bpf_get_current_uid_gid();
-    __u32 app_id = uid % PER_USER_RANGE;
-    if (app_id < FIRST_APP_UID || app_id > LAST_APP_UID) {
+    if (!ordinary_app(uid)) {
         return 0;
     }
 
@@ -144,25 +182,7 @@ static __always_inline int handle_su_attempt(__u64 raw_filename_ptr, __u32 sysca
         return 0;
     }
 
-    struct su_attempt_event *ev = bpf_ringbuf_reserve(&events, sizeof(*ev), 0);
-    if (!ev) {
-        return 0;
-    }
-
-    // Update per-UID rate limit only after ringbuf reservation succeeds.
-    bpf_map_update_elem(&rate_limit, &uid, &now, BPF_ANY);
-
-    __u64 pid_tgid = bpf_get_current_pid_tgid();
-    ev->uid = uid;
-    ev->pid = (__u32)(pid_tgid >> 32);
-    ev->tid = (__u32)pid_tgid;
-    ev->syscall_kind = syscall_kind;
-    ev->ktime_ns = now;
-    __builtin_memset(ev->comm, 0, sizeof(ev->comm));
-    bpf_get_current_comm(ev->comm, sizeof(ev->comm));
-
-    bpf_ringbuf_submit(ev, 0);
-    return 0;
+    return emit_event(uid, syscall_kind, now);
 }
 
 SEC("kprobe/__arm64_sys_execve")
@@ -197,6 +217,35 @@ int kprobe_execveat(struct arm64_pt_regs *ctx) {
         return 0;
     }
     return handle_su_attempt(args[1], SYSCALL_KIND_EXECVEAT);
+}
+
+SEC("kprobe/commit_creds")
+int before_commit_creds(struct arm64_pt_regs *ctx) {
+    __u64 thread = bpf_get_current_pid_tgid();
+    __u32 uid = (__u32)bpf_get_current_uid_gid();
+    if (ordinary_app(uid)) {
+        bpf_map_update_elem(&old_uids, &thread, &uid, BPF_ANY);
+    } else {
+        // Clear stale entries even if a previous return was missed.
+        bpf_map_delete_elem(&old_uids, &thread);
+    }
+    return 0;
+}
+
+SEC("kretprobe/commit_creds")
+int after_commit_creds(struct arm64_pt_regs *ctx) {
+    __u64 thread = bpf_get_current_pid_tgid();
+    __u32 *previous = bpf_map_lookup_elem(&old_uids, &thread);
+    if (!previous) {
+        return 0;
+    }
+    __u32 uid = *previous;
+    bpf_map_delete_elem(&old_uids, &thread);
+    if ((__s32)ctx->regs[0] != 0 || (__u32)bpf_get_current_uid_gid() != 0) {
+        return 0;
+    }
+
+    return emit_event(uid, EVENT_ROOT_TRANSITION, bpf_ktime_get_ns());
 }
 
 char LICENSE[] SEC("license") = "Dual MIT/GPL";

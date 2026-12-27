@@ -9,7 +9,25 @@ use std::io::{Read, Write};
 
 pub const MAX_FRAME_LEN: usize = 256 * 1024;
 pub const IPC_ABSTRACT_SOCKET_NAME: &str = "ksuprompt_ipc_v1";
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct Settings {
+    pub prefer_live: bool,
+    pub root_toast: bool,
+    pub dedup_toast: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            prefer_live: true,
+            root_toast: true,
+            dedup_toast: false,
+        }
+    }
+}
 
 /// Semantic status kind rendered in the user's current system locale by `ksuprompt-host`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -36,7 +54,17 @@ pub enum SupervisorToHost {
         req_id: u64,
         uid: u32,
     },
+    ShowSettings {
+        settings: Settings,
+    },
+    SettingsSaved {
+        success: bool,
+    },
+    ShowRootToast {
+        uid: u32,
+    },
     PostPrompt {
+        prefer_live: bool,
         prompt_id: u64,
         uid: u32,
         user_id: u32,
@@ -103,6 +131,9 @@ pub enum HostToSupervisor {
     ActionClicked {
         action_token: String,
     },
+    SaveSettings {
+        settings: Settings,
+    },
     PromptDismissed {
         action_token: String,
     },
@@ -148,6 +179,7 @@ mod tests {
     fn roundtrip_supervisor_and_host_messages() {
         let mut buf = Vec::new();
         let msg = SupervisorToHost::PostPrompt {
+            prefer_live: true,
             prompt_id: 42,
             uid: 1010123,
             user_id: 10,

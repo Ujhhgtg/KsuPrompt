@@ -188,37 +188,37 @@ pub fn bpf_prog_load_kprobe(name: &str, insns: &[u8], license: &str) -> Result<O
 /// and removes any legacy tracefs kprobe_event if the fallback path was used.
 pub struct KprobeAttachment {
     _perf_fd: OwnedFd,
-    legacy_event_name: Option<String>,
+    // Drop the perf fd before removing the tracefs event.
+    _legacy_event: Option<TraceEvent>,
 }
 
-impl Drop for KprobeAttachment {
+struct TraceEvent(String);
+
+impl Drop for TraceEvent {
     fn drop(&mut self) {
-        if let Some(ev) = self.legacy_event_name.take() {
-            for base in ["/sys/kernel/tracing", "/sys/kernel/debug/tracing"] {
-                let p = format!("{base}/kprobe_events");
-                if fs::OpenOptions::new()
-                    .append(true)
-                    .open(&p)
-                    .and_then(|mut f| {
-                        std::io::Write::write_all(&mut f, format!("-:{ev}\n").as_bytes())
-                    })
-                    .is_ok()
-                {
-                    break;
-                }
+        let ev = &self.0;
+        for base in ["/sys/kernel/tracing", "/sys/kernel/debug/tracing"] {
+            let p = format!("{base}/kprobe_events");
+            if fs::OpenOptions::new()
+                .append(true)
+                .open(&p)
+                .and_then(|mut f| std::io::Write::write_all(&mut f, format!("-:{ev}\n").as_bytes()))
+                .is_ok()
+            {
+                break;
             }
         }
     }
 }
 
-pub fn attach_kprobe(prog_fd: RawFd, symbol: &str) -> Result<KprobeAttachment> {
-    if let Ok(att) = attach_kprobe_pmu(prog_fd, symbol) {
+pub fn attach_kprobe(prog_fd: RawFd, symbol: &str, retprobe: bool) -> Result<KprobeAttachment> {
+    if let Ok(att) = attach_kprobe_pmu(prog_fd, symbol, retprobe) {
         return Ok(att);
     }
-    attach_kprobe_tracefs(prog_fd, symbol)
+    attach_kprobe_tracefs(prog_fd, symbol, retprobe)
 }
 
-fn attach_kprobe_pmu(prog_fd: RawFd, symbol: &str) -> Result<KprobeAttachment> {
+fn attach_kprobe_pmu(prog_fd: RawFd, symbol: &str, retprobe: bool) -> Result<KprobeAttachment> {
     let type_str = fs::read_to_string("/sys/bus/event_source/devices/kprobe/type")
         .context("read kprobe PMU type")?;
     let pmu_type: u32 = type_str.trim().parse().context("parse kprobe PMU type")?;
@@ -227,7 +227,7 @@ fn attach_kprobe_pmu(prog_fd: RawFd, symbol: &str) -> Result<KprobeAttachment> {
     let mut attr: PerfEventAttr = unsafe { std::mem::zeroed() };
     attr.type_ = pmu_type;
     attr.size = std::mem::size_of::<PerfEventAttr>() as u32;
-    attr.config = 0; // entry kprobe (not kretprobe)
+    attr.config = u64::from(retprobe); // PERF_PROBE_CONFIG_IS_RETPROBE (bit 0)
     attr.config1 = c_sym.as_ptr() as u64;
     attr.config2 = 0; // offset 0
 
@@ -249,22 +249,23 @@ fn attach_kprobe_pmu(prog_fd: RawFd, symbol: &str) -> Result<KprobeAttachment> {
     attach_bpf_to_perf(perf_fd.as_raw_fd(), prog_fd)?;
     Ok(KprobeAttachment {
         _perf_fd: perf_fd,
-        legacy_event_name: None,
+        _legacy_event: None,
     })
 }
 
-fn attach_kprobe_tracefs(prog_fd: RawFd, symbol: &str) -> Result<KprobeAttachment> {
+fn attach_kprobe_tracefs(prog_fd: RawFd, symbol: &str, retprobe: bool) -> Result<KprobeAttachment> {
     let tracefs = ["/sys/kernel/tracing", "/sys/kernel/debug/tracing"]
         .into_iter()
         .find(|p| fs::metadata(format!("{p}/kprobe_events")).is_ok())
         .ok_or_else(|| anyhow::anyhow!("neither kprobe PMU nor tracefs kprobe_events available"))?;
 
+    let kind = if retprobe { 'r' } else { 'p' };
     let ev_name = format!(
-        "ksuprompt_{}_{}",
+        "ksuprompt_{}_{kind}_{}",
         std::process::id(),
         symbol.trim_start_matches('_')
     );
-    let spec = format!("p:kprobes/{ev_name} {symbol}\n");
+    let spec = format!("{kind}:kprobes/{ev_name} {symbol}\n");
     {
         let mut f = fs::OpenOptions::new()
             .append(true)
@@ -273,6 +274,7 @@ fn attach_kprobe_tracefs(prog_fd: RawFd, symbol: &str) -> Result<KprobeAttachmen
         std::io::Write::write_all(&mut f, spec.as_bytes()).context("register kprobe_event")?;
     }
 
+    let event = TraceEvent(format!("kprobes/{ev_name}"));
     let id_path = format!("{tracefs}/events/kprobes/{ev_name}/id");
     let id: u64 = fs::read_to_string(&id_path)
         .with_context(|| format!("read {id_path}"))?
@@ -303,7 +305,7 @@ fn attach_kprobe_tracefs(prog_fd: RawFd, symbol: &str) -> Result<KprobeAttachmen
     attach_bpf_to_perf(perf_fd.as_raw_fd(), prog_fd)?;
     Ok(KprobeAttachment {
         _perf_fd: perf_fd,
-        legacy_event_name: Some(format!("kprobes/{ev_name}")),
+        _legacy_event: Some(event),
     })
 }
 

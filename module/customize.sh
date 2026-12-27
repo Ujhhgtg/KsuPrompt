@@ -24,7 +24,7 @@ kp_verify_package
 
 VERSION="$(grep_prop version "$MODPATH/module.prop")"
 ui_print "- Installing KsuPrompt ${VERSION:-$MODVER}"
-ui_print "- Preserving existing ignore list under /data/adb/ksuprompt"
+ui_print "- Preserving settings and ignore list under /data/adb/ksuprompt"
 
 mkdir -p /data/adb/ksuprompt
 chmod 0700 /data/adb/ksuprompt
@@ -37,6 +37,7 @@ set_perm "$MODPATH/emulated-soft-reboot.sh" 0 0 0755
 set_perm "$MODPATH/post-fs-data.sh" 0 0 0755
 set_perm "$MODPATH/late-load.sh" 0 0 0755
 set_perm "$MODPATH/service.sh" 0 0 0755
+set_perm "$MODPATH/action.sh" 0 0 0755
 set_perm "$MODPATH/uninstall.sh" 0 0 0755
 set_perm "$MODPATH/zygisk/arm64-v8a.so" 0 0 0644
 

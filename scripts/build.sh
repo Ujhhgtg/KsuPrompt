@@ -118,6 +118,7 @@ cp "$ROOT_DIR/module/emulated-soft-reboot.sh" "$STAGE_DIR/"
 cp "$ROOT_DIR/module/post-fs-data.sh" "$STAGE_DIR/"
 cp "$ROOT_DIR/module/late-load.sh" "$STAGE_DIR/"
 cp "$ROOT_DIR/module/service.sh" "$STAGE_DIR/"
+cp "$ROOT_DIR/module/action.sh" "$STAGE_DIR/"
 cp "$ROOT_DIR/module/host-launcher.sh" "$STAGE_DIR/"
 cp "$ROOT_DIR/module/uninstall.sh" "$STAGE_DIR/"
 cp "$ROOT_DIR/module/sepolicy.rule" "$STAGE_DIR/"
@@ -148,6 +149,7 @@ chmod 0755 \
     "$STAGE_DIR/post-fs-data.sh" \
     "$STAGE_DIR/late-load.sh" \
     "$STAGE_DIR/service.sh" \
+    "$STAGE_DIR/action.sh" \
     "$STAGE_DIR/host-launcher.sh" \
     "$STAGE_DIR/uninstall.sh"
 

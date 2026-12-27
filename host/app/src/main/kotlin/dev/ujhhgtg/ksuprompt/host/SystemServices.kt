@@ -1,6 +1,7 @@
 package dev.ujhhgtg.ksuprompt.host
 
 import android.app.ActivityManager
+import android.app.ActivityThread
 import android.app.IActivityManager
 import android.app.IApplicationThread
 import android.app.INotificationManager
@@ -115,6 +116,10 @@ object SystemServices {
 }
 
 object SystemContext {
+    // ContextImpl is package-private on Android. Resolve virtual calls through public Context.
+    val context: Context
+        get() = ActivityThread.currentActivityThread().systemContext
+
     @Volatile
     var appThread: IApplicationThread? = null
 

@@ -68,7 +68,17 @@ When either capability is unavailable, the supervisor checks only UIDs with pend
 2. Flash the ZIP in **KernelSU Manager** → **Modules**.
 3. Reboot (or soft-reboot) your device.
 
-Persistent state (ignored apps) is stored in `/data/adb/ksuprompt/ignored.json` and preserved across module upgrades. Uninstalling the module removes it.
+## Module settings
+
+Tap **Action** on KsuPrompt in KernelSU Manager and expand the settings notification. **Enable** or **Disable** toggles the selected item, **Next** cycles through the list, and **Save** applies the changes. Swipe the notification away to discard edits.
+
+| Setting | Default | Behavior |
+| --- | --- | --- |
+| Prefer Live Updates for su | On | Requests Android 16+ Live Updates for new authorization prompts when permitted. |
+| Show Toast on su success | On | Shows the app name when a KernelSU-authorized app switches to UID 0. |
+| Suppress duplicate Toasts | Off | Shows at most one Toast per full UID every three seconds. |
+
+KsuPrompt stores `settings.json` and `ignored.json` under `/data/adb/ksuprompt/`. Upgrades preserve both files. Uninstalling the module removes them.
 
 ## Building from Source
 
@@ -76,7 +86,7 @@ Persistent state (ignored apps) is stored in `/data/adb/ksuprompt/ignored.json` 
 
 - Rust toolchain with `aarch64-linux-android` target
 - Clang with BPF backend (`clang -target bpf`)
-- Android SDK and Android NDK
+- Android SDK Platform 36 or newer and Android NDK
 - JDK 17+ and Gradle 9+
 - Python 3
 

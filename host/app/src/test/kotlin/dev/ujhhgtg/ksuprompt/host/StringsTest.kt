@@ -6,6 +6,30 @@ import kotlin.test.assertTrue
 
 class StringsTest {
     @Test
+    fun settingsCycleAndGrantToastMatchSimplifiedChineseUi() {
+        val lang = Strings.Lang.ZH_HANS
+        val saved = mapOf(Setting.LIVE to true, Setting.TOAST to true, Setting.DEDUP to false)
+        val draft = SettingsDraft(saved)
+        assertEquals("> su 授权优先使用实时通知 [已启用]", draft.title(lang))
+        assertEquals("- su 授权成功时弹出 Toast 提示 [已启用]\n- Toast 提示去重 [已禁用]", draft.body(lang))
+        assertEquals("禁用", draft.toggleLabel(lang))
+        draft.toggle()
+        assertEquals("启用", draft.toggleLabel(lang))
+        assertEquals(true, saved[Setting.LIVE])
+        draft.next()
+        assertEquals("> su 授权成功时弹出 Toast 提示 [已启用]", draft.title(lang))
+        assertEquals("- Toast 提示去重 [已禁用]\n- su 授权优先使用实时通知 [已禁用]", draft.body(lang))
+        draft.next()
+        draft.toggle()
+        assertEquals("> Toast 提示去重 [已启用]", draft.title(lang))
+        assertEquals("- su 授权优先使用实时通知 [已禁用]\n- su 授权成功时弹出 Toast 提示 [已启用]", draft.body(lang))
+        draft.next()
+        assertEquals("> su 授权优先使用实时通知 [已禁用]", draft.title(lang))
+        assertEquals("- su 授权成功时弹出 Toast 提示 [已启用]\n- Toast 提示去重 [已启用]", draft.body(lang))
+        assertEquals("示例 已被授予超级用户权限", Strings.rootToast("示例", lang))
+    }
+
+    @Test
     fun resolvesEnglishSimplifiedAndTraditionalChinese() {
         assertEquals(Strings.Lang.EN, Strings.resolveLang("en-US"))
         assertEquals(Strings.Lang.EN, Strings.resolveLang("ja-JP"))

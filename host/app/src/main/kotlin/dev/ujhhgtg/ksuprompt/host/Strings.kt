@@ -45,6 +45,62 @@ object Strings {
         Lang.ZH_HANT -> "KernelSU 授權"
     }
 
+    fun setting(item: Setting, enabled: Boolean, lang: Lang): String {
+        val label = when (item) {
+            Setting.LIVE -> when (lang) {
+                Lang.EN -> "Prefer Live Updates for su"
+                Lang.ZH_HANS -> "su 授权优先使用实时通知"
+                Lang.ZH_HANT -> "su 授權優先使用即時通知"
+            }
+            Setting.TOAST -> when (lang) {
+                Lang.EN -> "Show Toast on su success"
+                Lang.ZH_HANS -> "su 授权成功时弹出 Toast 提示"
+                Lang.ZH_HANT -> "su 授權成功時顯示 Toast 提示"
+            }
+            Setting.DEDUP -> when (lang) {
+                Lang.EN -> "Suppress duplicate Toasts"
+                Lang.ZH_HANS -> "Toast 提示去重"
+                Lang.ZH_HANT -> "避免重複的 Toast 提示"
+            }
+        }
+        val state = when (lang) {
+            Lang.EN -> if (enabled) "Enabled" else "Disabled"
+            Lang.ZH_HANS -> if (enabled) "已启用" else "已禁用"
+            Lang.ZH_HANT -> if (enabled) "已啟用" else "已停用"
+        }
+        return "$label [$state]"
+    }
+
+    fun toggleAction(enabled: Boolean, lang: Lang) = when (lang) {
+        Lang.EN -> if (enabled) "Disable" else "Enable"
+        Lang.ZH_HANS -> if (enabled) "禁用" else "启用"
+        Lang.ZH_HANT -> if (enabled) "停用" else "啟用"
+    }
+
+    fun nextAction(lang: Lang) = when (lang) {
+        Lang.EN -> "Next"
+        Lang.ZH_HANS -> "下一项"
+        Lang.ZH_HANT -> "下一項"
+    }
+
+    fun saveAction(lang: Lang) = when (lang) {
+        Lang.EN -> "Save"
+        Lang.ZH_HANS -> "保存"
+        Lang.ZH_HANT -> "儲存"
+    }
+
+    fun saveFailed(lang: Lang = currentLang()) = when (lang) {
+        Lang.EN -> "Could not save settings. Try again."
+        Lang.ZH_HANS -> "设置保存失败，请重试"
+        Lang.ZH_HANT -> "設定儲存失敗，請重試"
+    }
+
+    fun rootToast(appName: String, lang: Lang = currentLang()) = when (lang) {
+        Lang.EN -> "$appName was granted superuser rights"
+        Lang.ZH_HANS -> "$appName 已被授予超级用户权限"
+        Lang.ZH_HANT -> "$appName 已被授予超級使用者權限"
+    }
+
     fun actionAllowOnly(lang: Lang = currentLang()): String = when (lang) {
         Lang.EN -> "Allow"
         Lang.ZH_HANS -> "仅授权"

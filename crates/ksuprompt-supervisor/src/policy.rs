@@ -97,9 +97,14 @@ impl PolicyTracker {
     }
 
     pub fn is_uid_allowed(&self, uid: u32) -> bool {
-        if uid_app_id(uid) == self.manager_appid() {
-            return true;
-        }
+        uid_app_id(uid) == self.manager_appid() || self.is_uid_granted(uid)
+    }
+
+    pub fn should_notify_root(&self, uid: u32) -> bool {
+        uid_app_id(uid) != self.manager_appid() && self.is_uid_granted(uid)
+    }
+
+    fn is_uid_granted(&self, uid: u32) -> bool {
         if let Some(driver) = &self.driver
             && let Ok(granted) = driver.is_uid_granted_root(uid)
         {
@@ -221,6 +226,24 @@ mod tests {
         assert!(!polled.allows(owner));
         assert!(polled.allows(work));
         assert!(polled.allows(1_010_456));
+    }
+
+    #[test]
+    fn manager_never_gets_a_root_toast_even_with_an_explicit_grant() {
+        let snapshot = PolicyState {
+            manager_appid: 10037,
+            allowed_uids: HashSet::from([10037, 1_010_037, 10362]),
+        };
+        let tracker = PolicyTracker {
+            snapshot: Arc::new(RwLock::new(Some(snapshot))),
+            driver: None,
+        };
+        for uid in [10037, 1_010_037] {
+            assert!(tracker.is_uid_allowed(uid));
+            assert!(!tracker.should_notify_root(uid));
+        }
+        assert!(tracker.should_notify_root(10362));
+        assert!(!tracker.should_notify_root(1_010_362));
     }
 
     #[test]

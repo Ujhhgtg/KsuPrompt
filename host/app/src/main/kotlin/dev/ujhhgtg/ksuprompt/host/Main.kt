@@ -35,10 +35,12 @@ object Main {
         val lockFile = parseArg(args, "--lock-file") ?: "${File(tokenFile).parent ?: DEFAULT_DATA_DIR}/host.lock"
 
         lateinit var client: SupervisorClient
+        lateinit var bridge: BridgeService
         val notifications = NotificationController(
             onActionClicked = { token -> client.sendActionClicked(token) },
             onPromptDismissed = { token -> client.sendPromptDismissed(token) },
             onSaveSettings = { draft -> client.saveSettings(draft) },
+            onAllowLivePromotion = { uid -> bridge.allowLivePromotion(uid) },
         )
 
         if (!acquireHostLock(lockFile, notifications)) {
@@ -57,7 +59,7 @@ object Main {
             onShutdownRequested = { exitProcess(0) },
         )
 
-        val bridge = BridgeService(mainHandler) { ready ->
+        bridge = BridgeService(mainHandler) { ready ->
             notifications.onSystemContextChanged(ready)
             client.notifySystemContextReady(ready)
         }

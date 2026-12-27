@@ -17,6 +17,17 @@ public interface INotificationManager extends IInterface {
     void createNotificationChannelsForPackage(String pkg, int uid,
                                               ParceledListSlice<NotificationChannel> channelsList) throws RemoteException;
 
+    boolean areNotificationsEnabledForPackage(String pkg, int uid) throws RemoteException;
+
+    void setNotificationsEnabledForPackage(String pkg, int uid, boolean enabled) throws RemoteException;
+
+    NotificationChannel getNotificationChannelForPackage(String pkg, int uid, String channelId,
+                                                         String conversationId, boolean includeDeleted) throws RemoteException;
+
+    boolean appCanBePromoted(String pkg, int uid) throws RemoteException;
+
+    void setCanBePromoted(String pkg, int uid, boolean promote, boolean fromUser) throws RemoteException;
+
     abstract class Stub extends Binder implements INotificationManager {
         public static INotificationManager asInterface(IBinder obj) {
             throw new UnsupportedOperationException("STUB");

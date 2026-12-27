@@ -9,6 +9,9 @@ import android.os.Process
 import android.os.ServiceManager
 import android.system.Os
 import android.util.Log
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Fetches `system_server`'s `IApplicationThread` over `"activity"` Binder using our
@@ -29,6 +32,8 @@ class BridgeService(
         const val INTERFACE_TOKEN = "dev.ujhhgtg.ksuprompt.ISystemBridge"
         const val TX_GET_SYSTEM_CONTEXT: Int =
             ('_'.code shl 24) or ('K'.code shl 16) or ('S'.code shl 8) or 'P'.code
+        const val TX_ALLOW_LIVE_PROMOTION: Int =
+            ('_'.code shl 24) or ('K'.code shl 16) or ('S'.code shl 8) or 'L'.code
     }
 
     // Keep strong references to the BinderProxies whose DeathRecipients are active so ART
@@ -64,6 +69,67 @@ class BridgeService(
             "BridgeService.startOnMainThread() MUST run on the main thread"
         }
         attemptHandshakeOnMainThread()
+    }
+
+    /**
+     * Grants `OP_POST_PROMOTED_NOTIFICATIONS` (`MODE_ALLOWED`) for [uid] via `ksuprompt-zygisk`'s
+     * `_KSL` bridge call on the main thread so `PermissionPolicyService` does not asynchronously
+     * reset the app op for packages without `POST_PROMOTED_NOTIFICATIONS` in their manifest.
+     */
+    fun allowLivePromotion(uid: Int): Boolean {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return allowLivePromotionOnMainThread(uid)
+        }
+        val result = AtomicBoolean(false)
+        val latch = CountDownLatch(1)
+        if (!mainHandler.post {
+                try {
+                    result.set(allowLivePromotionOnMainThread(uid))
+                } finally {
+                    latch.countDown()
+                }
+            }
+        ) {
+            return false
+        }
+        if (!latch.await(2L, TimeUnit.SECONDS)) {
+            Log.w(TAG, "Timed out waiting for allowLivePromotion(uid=$uid)")
+            return false
+        }
+        return result.get()
+    }
+
+    private fun allowLivePromotionOnMainThread(uid: Int): Boolean {
+        try {
+            @Suppress("DEPRECATION")
+            runCatching { Os.seteuid(0) }
+
+            val activity = ServiceManager.getService(RENDEZVOUS_SERVICE) ?: return false
+            if (!activity.pingBinder()) return false
+
+            val data = Parcel.obtain()
+            val reply = Parcel.obtain()
+            try {
+                data.writeInterfaceToken(INTERFACE_TOKEN)
+                data.writeInt(uid)
+                val ok = activity.transact(TX_ALLOW_LIVE_PROMOTION, data, reply, 0)
+                if (!ok) {
+                    Log.w(TAG, "activity.transact(_KSL) returned false")
+                    return false
+                }
+                reply.readException()
+                return reply.readInt() == 1
+            } finally {
+                data.recycle()
+                reply.recycle()
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "allowLivePromotion(uid=$uid) failed: ${t.message}")
+            return false
+        } finally {
+            @Suppress("DEPRECATION")
+            runCatching { Os.seteuid(Process.SYSTEM_UID) }
+        }
     }
 
     private fun attemptHandshakeOnMainThread() {

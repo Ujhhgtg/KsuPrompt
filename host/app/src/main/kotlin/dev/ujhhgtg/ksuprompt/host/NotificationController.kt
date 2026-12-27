@@ -21,6 +21,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.Process
 import android.os.ServiceManager
 import android.util.Log
 import android.widget.Toast
@@ -36,9 +37,15 @@ class NotificationController(
     private val onActionClicked: (actionToken: String) -> Unit,
     private val onPromptDismissed: (actionToken: String) -> Unit,
     private val onSaveSettings: (SettingsDraft) -> Unit,
+    private val onAllowLivePromotion: (uid: Int) -> Boolean = { false },
 ) {
     companion object {
         private const val TAG = "KsuPromptNotif"
+        private const val SYSTEM_PKG = "android"
+        private const val SYSTEM_UID = Process.SYSTEM_UID
+        private const val LIVE_DELEGATE_PKG = "com.android.shell"
+        private const val LIVE_DELEGATE_UID = Process.SHELL_UID
+        private const val LIVE_SHORT_CRITICAL_TEXT = "su"
         private const val CHANNEL_ID = "ksuprompt_auth"
         private const val SUBST_NAME = "KsuPrompt"
         private const val SETTINGS_TAG = "ksuprompt:settings"
@@ -60,7 +67,11 @@ class NotificationController(
     @Volatile
     private var lastChannelLang: Strings.Lang? = null
 
+    @Volatile
+    private var lastLiveChannelLang: Strings.Lang? = null
+
     private data class PostedPrompt(
+        val pkg: String,
         val userId: Int,
         val liveUpdate: Boolean,
     )
@@ -123,6 +134,7 @@ class NotificationController(
         if (!ready) {
             receiverRegistered = false
             lastChannelLang = null
+            lastLiveChannelLang = null
             return
         }
         ensureReceiverRegistered()
@@ -208,11 +220,8 @@ class NotificationController(
         }.getOrDefault(false)
     }
 
-    @Synchronized
-    private fun ensureChannelCreated(lang: Strings.Lang = Strings.currentLang()) {
-        if (lastChannelLang == lang) return
-        val nm = SystemServices.notificationManager ?: return
-        val channel = NotificationChannel(
+    private fun buildAuthChannel(lang: Strings.Lang): NotificationChannel =
+        NotificationChannel(
             CHANNEL_ID,
             Strings.channelName(lang),
             NotificationManager.IMPORTANCE_HIGH,
@@ -220,28 +229,51 @@ class NotificationController(
             setShowBadge(false)
             lockscreenVisibility = Notification.VISIBILITY_PRIVATE
         }
+
+    @Synchronized
+    private fun ensureChannelCreated(lang: Strings.Lang = Strings.currentLang()) {
+        if (lastChannelLang == lang) return
+        val nm = SystemServices.notificationManager ?: return
         runCatching {
             nm.createNotificationChannelsForPackage(
-                "android",
-                1000,
-                ParceledListSlice(listOf(channel)),
+                SYSTEM_PKG,
+                SYSTEM_UID,
+                ParceledListSlice(listOf(buildAuthChannel(lang))),
             )
-            enableColorOsAppBannerIfNeeded()
+            enableColorOsAppBannerIfNeeded(SYSTEM_PKG, SYSTEM_UID)
             lastChannelLang = lang
         }.onFailure {
-            Log.e(TAG, "createNotificationChannelsForPackage failed", it)
+            Log.e(TAG, "createNotificationChannelsForPackage($SYSTEM_PKG) failed", it)
         }
+    }
+
+    @Synchronized
+    private fun ensureLiveChannelCreated(lang: Strings.Lang): Boolean {
+        if (lastLiveChannelLang == lang) return true
+        val nm = SystemServices.notificationManager ?: return false
+        return runCatching {
+            nm.createNotificationChannelsForPackage(
+                LIVE_DELEGATE_PKG,
+                LIVE_DELEGATE_UID,
+                ParceledListSlice(listOf(buildAuthChannel(lang))),
+            )
+            enableColorOsAppBannerIfNeeded(LIVE_DELEGATE_PKG, LIVE_DELEGATE_UID)
+            lastLiveChannelLang = lang
+            true
+        }.onFailure {
+            Log.w(TAG, "createNotificationChannelsForPackage($LIVE_DELEGATE_PKG) failed", it)
+        }.getOrDefault(false)
     }
 
     /**
      * ColorOS / OxygenOS attaches `OplusNotificationManagerServiceEnhance` as the Binder extension
      * of `notification` and defaults package `"android"`'s `mAppShowBanner` to `false`, causing
      * `OplusNotificationRecordExtImpl.adjustImportanceForPackage` to cap `IMPORTANCE_HIGH (4)` down
-     * to `IMPORTANCE_DEFAULT (3)` (suppressing heads-up banners). Enabling `"android"`'s app banner
-     * flag restores standard AOSP importance behavior for `IMPORTANCE_HIGH` channels without
-     * affecting lower-importance channels. No-op on non-ColorOS devices.
+     * to `IMPORTANCE_DEFAULT (3)` (suppressing heads-up banners). Enabling the app banner flag
+     * restores standard AOSP importance behavior for `IMPORTANCE_HIGH` channels without affecting
+     * lower-importance channels. No-op on non-ColorOS devices.
      */
-    private fun enableColorOsAppBannerIfNeeded() {
+    private fun enableColorOsAppBannerIfNeeded(pkg: String, uid: Int) {
         runCatching {
             val nmBinder = ServiceManager.getService(Context.NOTIFICATION_SERVICE) ?: return
             val getExtension = IBinder::class.java.getMethod("getExtension")
@@ -254,7 +286,7 @@ class NotificationController(
                 String::class.java,
                 Int::class.javaPrimitiveType,
             )
-            val enabled = (getAppBanner.invoke(oplusNm, "android", 1000) as? Boolean) ?: false
+            val enabled = (getAppBanner.invoke(oplusNm, pkg, uid) as? Boolean) ?: false
             if (!enabled) {
                 val setAppBanner = oplusNm.javaClass.getMethod(
                     "setAppBanner",
@@ -262,12 +294,12 @@ class NotificationController(
                     Int::class.javaPrimitiveType,
                     Boolean::class.javaPrimitiveType,
                 )
-                setAppBanner.invoke(oplusNm, "android", 1000, true)
-                Log.i(TAG, "Enabled ColorOS app banner for 'android' (uid=1000)")
+                setAppBanner.invoke(oplusNm, pkg, uid, true)
+                Log.i(TAG, "Enabled ColorOS app banner for '$pkg' (uid=$uid)")
             }
         }.onFailure {
             if (it !is ClassNotFoundException && it !is NoSuchMethodException) {
-                Log.w(TAG, "ColorOS banner check skipped: ${it.message}")
+                Log.w(TAG, "ColorOS banner check skipped for '$pkg': ${it.message}")
             }
         }
     }
@@ -338,7 +370,7 @@ class NotificationController(
         callbackExecutor.execute {
             if (success) {
                 settingsDraft = null
-                SystemServices.notificationManager?.let { cancelTag(it, SETTINGS_TAG, SETTINGS_ID, 0) }
+                SystemServices.notificationManager?.let { cancelTag(it, SYSTEM_PKG, SETTINGS_TAG, SETTINGS_ID, 0) }
             } else {
                 showToast(Strings.saveFailed())
             }
@@ -368,21 +400,60 @@ class NotificationController(
         }.onFailure { Log.e(TAG, "Could not post settings", it) }
     }
 
-    private fun canPostLiveUpdates(): Boolean {
+    /**
+     * Workaround for AOSP SystemUI hiding Live Updates status bar chips posted by `"android"`
+     * (`uid=1000`): `NotifChipsViewModel` hides any chip whose posting UID has
+     * `ActivityManager.getUidImportance(uid) <= IMPORTANCE_FOREGROUND`, which is permanently true
+     * for `system_server` (`PROCESS_STATE_PERSISTENT`).
+     *
+     * Delegating ONLY Live Updates prompts to `com.android.shell` (`uid=2000`, non-persistent,
+     * holds `POST_NOTIFICATIONS` and `SUBSTITUTE_NOTIFICATION_APP_NAME`) via
+     * `NMS.resolveNotificationUid` (`isCallerAndroid`) allows the status bar chip to render while
+     * standard non-live notifications continue posting directly as `"android"`.
+     */
+    private fun prepareLiveUpdateDelegate(lang: Strings.Lang): Boolean {
         if (Build.VERSION.SDK_INT < 36) return false
+        val nm = SystemServices.notificationManager ?: return false
         return runCatching {
-            val manager = SystemContext.context.getSystemService(NotificationManager::class.java) ?: return false
-            if (!manager.canPostPromotedNotifications()) return false
-            val channel = manager.getNotificationChannel(CHANNEL_ID) ?: return false
-            channel.importance > NotificationManager.IMPORTANCE_MIN
+            if (!ensureLiveChannelCreated(lang)) return false
+
+            if (!nm.areNotificationsEnabledForPackage(LIVE_DELEGATE_PKG, LIVE_DELEGATE_UID)) {
+                nm.setNotificationsEnabledForPackage(LIVE_DELEGATE_PKG, LIVE_DELEGATE_UID, true)
+                if (!nm.areNotificationsEnabledForPackage(LIVE_DELEGATE_PKG, LIVE_DELEGATE_UID)) {
+                    return false
+                }
+            }
+
+            val channel = nm.getNotificationChannelForPackage(
+                LIVE_DELEGATE_PKG,
+                LIVE_DELEGATE_UID,
+                CHANNEL_ID,
+                null,
+                false,
+            ) ?: return false
+            if (channel.importance <= NotificationManager.IMPORTANCE_MIN) return false
+
+            if (!nm.appCanBePromoted(LIVE_DELEGATE_PKG, LIVE_DELEGATE_UID)) {
+                // Standard `setCanBePromoted` notifies `PermissionPolicyService`, which
+                // asynchronously resets `OP_POST_PROMOTED_NOTIFICATIONS` back to default because
+                // `com.android.shell` does not declare that permission in its manifest. Grant via
+                // `ksuprompt-zygisk`'s `_KSL` bridge (`setUidModeFromPermissionPolicy`) instead.
+                if (!onAllowLivePromotion(LIVE_DELEGATE_UID)) {
+                    return false
+                }
+                if (!nm.appCanBePromoted(LIVE_DELEGATE_PKG, LIVE_DELEGATE_UID)) return false
+            }
+
+            true
         }.onFailure { Log.w(TAG, "Live Updates unavailable", it) }.getOrDefault(false)
     }
 
     private fun buildLivePrompt(builder: Notification.Builder): Notification? {
         builder.setOngoing(true)
-        // The documented EXTRA_REQUEST_PROMOTED_ONGOING is exactly what SDK 36.1's
-        // setRequestPromotedOngoing(true) writes. The key also works on API 36 backports.
+        // The documented EXTRA_REQUEST_PROMOTED_ONGOING and EXTRA_SHORT_CRITICAL_TEXT are what
+        // setRequestPromotedOngoing(true) and setShortCriticalText(...) write.
         builder.extras.putBoolean("android.requestPromotedOngoing", true)
+        builder.extras.putString("android.shortCriticalText", LIVE_SHORT_CRITICAL_TEXT)
         val live = builder.build()
         if (live.hasPromotableCharacteristics()) return live
 
@@ -441,30 +512,39 @@ class NotificationController(
         val tag = promptTag(promptId)
         val notifId = promptNotifId(promptId)
         val enqueueUser = if (userId == 0) 0 else USER_ALL
-        fun enqueue(notification: Notification, user: Int): Int {
+        fun enqueue(pkg: String, notification: Notification, user: Int): Int {
             @Suppress("DEPRECATION")
             notification.priority = Notification.PRIORITY_HIGH
-            nm.enqueueNotificationWithTag("android", "android", tag, notifId, notification, user)
+            nm.enqueueNotificationWithTag(pkg, SYSTEM_PKG, tag, notifId, notification, user)
             return user
         }
 
-        val liveUser = if (preferLive && canPostLiveUpdates()) {
+        val liveUser = if (preferLive && prepareLiveUpdateDelegate(lang)) {
             runCatching {
-                buildLivePrompt(promptBuilder())?.let { enqueue(it, enqueueUser) }
+                buildLivePrompt(promptBuilder())?.let { notif ->
+                    runCatching {
+                        enqueue(LIVE_DELEGATE_PKG, notif, enqueueUser)
+                    }.recoverCatching {
+                        if (enqueueUser == 0) throw it
+                        enqueue(LIVE_DELEGATE_PKG, notif, 0)
+                    }.getOrThrow()
+                }
             }.onFailure { Log.w(TAG, "Live Update failed for prompt #$promptId", it) }.getOrNull()
         } else null
 
+        val postedPkg = if (liveUser != null) LIVE_DELEGATE_PKG else SYSTEM_PKG
         val postedUser = liveUser ?: runCatching {
-            enqueue(promptBuilder().build(), enqueueUser)
+            enqueue(SYSTEM_PKG, promptBuilder().build(), enqueueUser)
         }.recoverCatching {
             if (enqueueUser == 0) throw it
-            enqueue(promptBuilder().build(), 0)
+            enqueue(SYSTEM_PKG, promptBuilder().build(), 0)
         }.onFailure {
             Log.e(TAG, "Failed to post prompt #$promptId", it)
         }.getOrNull()
 
         if (postedUser != null) {
             postedPrompts[promptId] = PostedPrompt(
+                pkg = postedPkg,
                 userId = postedUser,
                 liveUpdate = liveUser != null,
             )
@@ -493,6 +573,10 @@ class NotificationController(
         val ctx = FakeContext(0)
         val posted = postedPrompts[promptId]
         val liveUpdate = posted?.liveUpdate == true
+        val targetPkg = posted?.pkg ?: SYSTEM_PKG
+        if (targetPkg == LIVE_DELEGATE_PKG) {
+            ensureLiveChannelCreated(lang)
+        }
         val builder = Notification.Builder(ctx, CHANNEL_ID)
             .setContentTitle(title)
             .setContentText(body)
@@ -518,9 +602,10 @@ class NotificationController(
         val notifId = promptNotifId(promptId)
         val targetUser = posted?.userId ?: if (userId == 0) 0 else USER_ALL
         runCatching {
-            nm.enqueueNotificationWithTag("android", "android", tag, notifId, notif, targetUser)
+            nm.enqueueNotificationWithTag(targetPkg, SYSTEM_PKG, tag, notifId, notif, targetUser)
         }.recoverCatching {
-            nm.enqueueNotificationWithTag("android", "android", tag, notifId, notif, 0)
+            if (targetUser == 0) throw it
+            nm.enqueueNotificationWithTag(targetPkg, SYSTEM_PKG, tag, notifId, notif, 0)
         }.onFailure {
             Log.e(TAG, "Failed to update prompt #$promptId", it)
         }
@@ -530,43 +615,58 @@ class NotificationController(
         val nm = SystemServices.notificationManager ?: return
         val tag = promptTag(promptId)
         val notifId = promptNotifId(promptId)
-        val targetUser = postedPrompts.remove(promptId)?.userId ?: if (userId == 0) 0 else USER_ALL
-        cancelTag(nm, tag, notifId, targetUser)
-        if (targetUser != 0) {
-            cancelTag(nm, tag, notifId, 0)
+        val posted = postedPrompts.remove(promptId)
+        val targetUser = posted?.userId ?: if (userId == 0) 0 else USER_ALL
+        if (posted != null) {
+            cancelTag(nm, posted.pkg, tag, notifId, targetUser)
+            if (targetUser != 0) {
+                cancelTag(nm, posted.pkg, tag, notifId, 0)
+            }
+        } else {
+            cancelTag(nm, SYSTEM_PKG, tag, notifId, targetUser)
+            if (targetUser != 0) {
+                cancelTag(nm, SYSTEM_PKG, tag, notifId, 0)
+            }
+            if (Build.VERSION.SDK_INT >= 36) {
+                cancelTag(nm, LIVE_DELEGATE_PKG, tag, notifId, targetUser)
+                if (targetUser != 0) {
+                    cancelTag(nm, LIVE_DELEGATE_PKG, tag, notifId, 0)
+                }
+            }
         }
     }
 
     fun cancelAllPrompts() {
         val nm = SystemServices.notificationManager ?: return
-        cancelTag(nm, SETTINGS_TAG, SETTINGS_ID, 0)
+        cancelTag(nm, SYSTEM_PKG, SETTINGS_TAG, SETTINGS_ID, 0)
         val snapshot = postedPrompts.entries.toList()
         postedPrompts.clear()
         deleteTokens.clear()
         for ((promptId, posted) in snapshot) {
             val tag = promptTag(promptId)
             val notifId = promptNotifId(promptId)
-            cancelTag(nm, tag, notifId, posted.userId)
+            cancelTag(nm, posted.pkg, tag, notifId, posted.userId)
             if (posted.userId != 0) {
-                cancelTag(nm, tag, notifId, 0)
+                cancelTag(nm, posted.pkg, tag, notifId, 0)
             }
         }
     }
 
     private fun cancelTag(
         nm: android.app.INotificationManager,
+        pkg: String,
         tag: String,
         id: Int,
         userId: Int,
     ) {
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                nm.cancelNotificationWithTag("android", "android", tag, id, userId)
+                nm.cancelNotificationWithTag(pkg, SYSTEM_PKG, tag, id, userId)
             } else {
-                nm.cancelNotificationWithTag("android", tag, id, userId)
+                nm.cancelNotificationWithTag(pkg, tag, id, userId)
             }
         }.onFailure {
-            Log.w(TAG, "cancelNotificationWithTag($tag, user=$userId) failed: ${it.message}")
+            Log.w(TAG, "cancelNotificationWithTag($pkg, $tag, user=$userId) failed: ${it.message}")
         }
     }
 

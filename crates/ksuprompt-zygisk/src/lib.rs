@@ -27,9 +27,12 @@ const ZYGISK_API_VERSION: c_long = 4;
 const OPT_DLCLOSE_MODULE_LIBRARY: c_int = 1;
 
 const BRIDGE_INTERFACE_TOKEN: &str = "dev.ujhhgtg.ksuprompt.ISystemBridge";
-/// Matches `BridgeClient.TX_GET_SYSTEM_CONTEXT` in `ksuprompt-host`.
+/// Matches `BridgeService.TX_GET_SYSTEM_CONTEXT` in `ksuprompt-host`.
 const TX_GET_SYSTEM_CONTEXT: jint =
     ((b'_' as jint) << 24) | ((b'K' as jint) << 16) | ((b'S' as jint) << 8) | (b'P' as jint);
+/// Matches `BridgeService.TX_ALLOW_LIVE_PROMOTION` in `ksuprompt-host`.
+const TX_ALLOW_LIVE_PROMOTION: jint =
+    ((b'_' as jint) << 24) | ((b'K' as jint) << 16) | ((b'S' as jint) << 8) | (b'L' as jint);
 
 const SET_TABLE_OVERRIDE_SYM: &str = "_ZN3art9JNIEnvExt16SetTableOverrideEPK18JNINativeInterface";
 
@@ -45,6 +48,7 @@ pub type jarray = jobject;
 pub type jintArray = jarray;
 pub type jobjectArray = jarray;
 pub type jmethodID = *mut c_void;
+pub type jfieldID = *mut c_void;
 pub type jvalue = u64;
 
 const JNI_TRUE: jboolean = 1;
@@ -55,7 +59,7 @@ const JNI_TABLE_SLOTS: usize = 233;
 
 pub type JNIEnv = *const *const c_void;
 
-// Verified slot indices from Android NDK r29 `jni.h`:
+// Verified slot indices from Android NDK jni.h:
 const JNI_FIND_CLASS: usize = 6;
 const JNI_EXCEPTION_CLEAR: usize = 17;
 const JNI_NEW_GLOBAL_REF: usize = 21;
@@ -64,10 +68,15 @@ const JNI_GET_OBJECT_CLASS: usize = 31;
 const JNI_GET_METHOD_ID: usize = 33;
 const JNI_CALL_OBJECT_METHOD_A: usize = 36;
 const JNI_CALL_BOOLEAN_METHOD_V: usize = 38;
+const JNI_CALL_INT_METHOD_A: usize = 51;
 const JNI_CALL_VOID_METHOD_A: usize = 63;
+const JNI_GET_FIELD_ID: usize = 94;
+const JNI_GET_OBJECT_FIELD: usize = 95;
 const JNI_GET_STATIC_METHOD_ID: usize = 113;
 const JNI_CALL_STATIC_OBJECT_METHOD_A: usize = 116;
 const JNI_CALL_STATIC_INT_METHOD_A: usize = 131;
+const JNI_CALL_STATIC_LONG_METHOD_A: usize = 134;
+const JNI_CALL_STATIC_VOID_METHOD_A: usize = 143;
 const JNI_NEW_STRING_UTF: usize = 167;
 const JNI_EXCEPTION_CHECK: usize = 228;
 
@@ -197,13 +206,18 @@ struct HookContext {
     exec_transact_mid: jmethodID,
     binder_cls: jclass,
     get_calling_uid_mid: jmethodID,
+    binder_clear_id_mid: jmethodID,
+    binder_restore_id_mid: jmethodID,
     parcel_cls: jclass,
     parcel_obtain_long_mid: jmethodID,
     parcel_enforce_iface_mid: jmethodID,
+    parcel_read_int_mid: jmethodID,
     parcel_write_no_exc_mid: jmethodID,
     parcel_write_binder_mid: jmethodID,
     parcel_write_int_mid: jmethodID,
     parcel_recycle_mid: jmethodID,
+    class_get_loader_mid: jmethodID,
+    loader_load_class_mid: jmethodID,
     at_cls: jclass,
     current_at_mid: jmethodID,
     get_app_thread_mid: jmethodID,
@@ -355,10 +369,15 @@ unsafe fn install_binder_bridge_hook(env: *mut JNIEnv) -> bool {
         unsafe { jni_get_method_id(env, binder_cls, "execTransact", "(IJJI)Z") };
     let get_calling_uid_mid =
         unsafe { jni_get_static_method_id(env, binder_cls, "getCallingUid", "()I") };
+    let binder_clear_id_mid =
+        unsafe { jni_get_static_method_id(env, binder_cls, "clearCallingIdentity", "()J") };
+    let binder_restore_id_mid =
+        unsafe { jni_get_static_method_id(env, binder_cls, "restoreCallingIdentity", "(J)V") };
     let parcel_obtain_long_mid =
         unsafe { jni_get_static_method_id(env, parcel_cls, "obtain", "(J)Landroid/os/Parcel;") };
     let parcel_enforce_iface_mid =
         unsafe { jni_get_method_id(env, parcel_cls, "enforceInterface", "(Ljava/lang/String;)V") };
+    let parcel_read_int_mid = unsafe { jni_get_method_id(env, parcel_cls, "readInt", "()I") };
     let parcel_write_no_exc_mid =
         unsafe { jni_get_method_id(env, parcel_cls, "writeNoException", "()V") };
     let parcel_write_binder_mid = unsafe {
@@ -371,6 +390,37 @@ unsafe fn install_binder_bridge_hook(env: *mut JNIEnv) -> bool {
     };
     let parcel_write_int_mid = unsafe { jni_get_method_id(env, parcel_cls, "writeInt", "(I)V") };
     let parcel_recycle_mid = unsafe { jni_get_method_id(env, parcel_cls, "recycle", "()V") };
+
+    let class_local = unsafe { jni_find_class(env, "java/lang/Class") };
+    let loader_local = unsafe { jni_find_class(env, "java/lang/ClassLoader") };
+    let class_get_loader_mid = if !class_local.is_null() {
+        let mid = unsafe {
+            jni_get_method_id(
+                env,
+                class_local,
+                "getClassLoader",
+                "()Ljava/lang/ClassLoader;",
+            )
+        };
+        unsafe { jni_del_local_ref(env, class_local) };
+        mid
+    } else {
+        ptr::null_mut()
+    };
+    let loader_load_class_mid = if !loader_local.is_null() {
+        let mid = unsafe {
+            jni_get_method_id(
+                env,
+                loader_local,
+                "loadClass",
+                "(Ljava/lang/String;)Ljava/lang/Class;",
+            )
+        };
+        unsafe { jni_del_local_ref(env, loader_local) };
+        mid
+    } else {
+        ptr::null_mut()
+    };
 
     let current_at_mid = unsafe {
         jni_get_static_method_id(
@@ -433,13 +483,18 @@ unsafe fn install_binder_bridge_hook(env: *mut JNIEnv) -> bool {
         exec_transact_mid,
         binder_cls,
         get_calling_uid_mid,
+        binder_clear_id_mid,
+        binder_restore_id_mid,
         parcel_cls,
         parcel_obtain_long_mid,
         parcel_enforce_iface_mid,
+        parcel_read_int_mid,
         parcel_write_no_exc_mid,
         parcel_write_binder_mid,
         parcel_write_int_mid,
         parcel_recycle_mid,
+        class_get_loader_mid,
+        loader_load_class_mid,
         at_cls,
         current_at_mid,
         get_app_thread_mid,
@@ -488,6 +543,13 @@ unsafe extern "C" fn call_boolean_method_v_hook(
             let reply_obj = unsafe { va_arg_u64(&mut va_copy) } as jlong;
             let _flags = unsafe { va_arg_u64(&mut va_copy) } as jint;
             if unsafe { handle_ksuprompt_transact(env, ctx, data_obj, reply_obj) } {
+                return JNI_TRUE;
+            }
+        } else if code == TX_ALLOW_LIVE_PROMOTION {
+            let data_obj = unsafe { va_arg_u64(&mut va_copy) } as jlong;
+            let reply_obj = unsafe { va_arg_u64(&mut va_copy) } as jlong;
+            let _flags = unsafe { va_arg_u64(&mut va_copy) } as jint;
+            if unsafe { handle_allow_live_promotion(env, obj, ctx, data_obj, reply_obj) } {
                 return JNI_TRUE;
             }
         }
@@ -649,6 +711,316 @@ unsafe fn handle_ksuprompt_transact(
         jni_del_local_ref(env, reply);
     }
     handled
+}
+
+/// Grants `OP_POST_PROMOTED_NOTIFICATIONS` (`MODE_ALLOWED`) for `target_uid` inside
+/// `system_server` via `AppOpsManagerInternal.setUidModeFromPermissionPolicy(..., ppsCallback)`
+/// so `PermissionPolicyService` ignores the change and does not asynchronously reset it for
+/// packages (like `com.android.shell`) that do not declare `POST_PROMOTED_NOTIFICATIONS`.
+unsafe fn handle_allow_live_promotion(
+    env: *mut JNIEnv,
+    target_binder: jobject,
+    ctx: &HookContext,
+    data_obj: jlong,
+    reply_obj: jlong,
+) -> bool {
+    if data_obj == 0 || reply_obj == 0 {
+        return false;
+    }
+
+    let calling_uid =
+        unsafe { jni_call_static_int(env, ctx.binder_cls, ctx.get_calling_uid_mid, &[]) };
+    if calling_uid != 0 {
+        log_msg(
+            LOG_WARN,
+            &format!("Rejecting _KSL bridge call from non-root callingUid={calling_uid}"),
+        );
+        return false;
+    }
+
+    let data = unsafe {
+        jni_call_static_obj(
+            env,
+            ctx.parcel_cls,
+            ctx.parcel_obtain_long_mid,
+            &[data_obj as jvalue],
+        )
+    };
+    let reply = unsafe {
+        jni_call_static_obj(
+            env,
+            ctx.parcel_cls,
+            ctx.parcel_obtain_long_mid,
+            &[reply_obj as jvalue],
+        )
+    };
+    if data.is_null() || reply.is_null() {
+        unsafe {
+            if !data.is_null() {
+                jni_call_void(env, data, ctx.parcel_recycle_mid, &[]);
+                jni_del_local_ref(env, data);
+            }
+            if !reply.is_null() {
+                jni_call_void(env, reply, ctx.parcel_recycle_mid, &[]);
+                jni_del_local_ref(env, reply);
+            }
+        }
+        return false;
+    }
+
+    let mut handled = false;
+    let iface = unsafe { jni_new_string(env, BRIDGE_INTERFACE_TOKEN) };
+    if !iface.is_null()
+        && unsafe { jni_call_void(env, data, ctx.parcel_enforce_iface_mid, &[iface as jvalue]) }
+    {
+        let target_uid = if !ctx.parcel_read_int_mid.is_null() {
+            unsafe { jni_call_int(env, data, ctx.parcel_read_int_mid, &[]) }
+        } else {
+            -1
+        };
+        let granted = if target_uid > 0 {
+            unsafe { allow_live_promotion_for_uid(env, target_binder, ctx, target_uid) }
+        } else {
+            false
+        };
+        let ok1 = unsafe { jni_call_void(env, reply, ctx.parcel_write_no_exc_mid, &[]) };
+        let ok2 = ok1
+            && unsafe {
+                jni_call_void(
+                    env,
+                    reply,
+                    ctx.parcel_write_int_mid,
+                    &[(if granted { 1u32 } else { 0u32 }) as jvalue],
+                )
+            };
+        handled = ok2;
+    }
+
+    unsafe {
+        if !iface.is_null() {
+            jni_del_local_ref(env, iface);
+        }
+        jni_call_void(env, data, ctx.parcel_recycle_mid, &[]);
+        jni_call_void(env, reply, ctx.parcel_recycle_mid, &[]);
+        jni_del_local_ref(env, data);
+        jni_del_local_ref(env, reply);
+    }
+    handled
+}
+
+unsafe fn load_class_with_loader(
+    env: *mut JNIEnv,
+    loader: jobject,
+    ctx: &HookContext,
+    name: &str,
+) -> jclass {
+    let name_str = unsafe { jni_new_string(env, name) };
+    if name_str.is_null() {
+        return ptr::null_mut();
+    }
+    let cls = unsafe { jni_call_obj(env, loader, ctx.loader_load_class_mid, &[name_str as jvalue]) };
+    unsafe { jni_del_local_ref(env, name_str) };
+    cls
+}
+
+unsafe fn allow_live_promotion_for_uid(
+    env: *mut JNIEnv,
+    target_binder: jobject,
+    ctx: &HookContext,
+    target_uid: jint,
+) -> bool {
+    if ctx.binder_clear_id_mid.is_null()
+        || ctx.binder_restore_id_mid.is_null()
+        || ctx.class_get_loader_mid.is_null()
+        || ctx.loader_load_class_mid.is_null()
+        || target_binder.is_null()
+    {
+        return false;
+    }
+
+    let aom_cls = unsafe { jni_find_class(env, "android/app/AppOpsManager") };
+    if aom_cls.is_null() {
+        return false;
+    }
+    let str_op_mid =
+        unsafe { jni_get_static_method_id(env, aom_cls, "strOpToOp", "(Ljava/lang/String;)I") };
+    let op_str = unsafe { jni_new_string(env, "android:post_promoted_notifications") };
+    let op_code = if !str_op_mid.is_null() && !op_str.is_null() {
+        unsafe { jni_call_static_int(env, aom_cls, str_op_mid, &[op_str as jvalue]) }
+    } else {
+        -1
+    };
+    unsafe {
+        jni_del_local_ref(env, op_str);
+        jni_del_local_ref(env, aom_cls);
+    }
+    if op_code < 0 {
+        log_msg(LOG_WARN, "OP_POST_PROMOTED_NOTIFICATIONS unavailable on this OS");
+        return false;
+    }
+
+    let binder_obj_cls = unsafe { jni_get_object_class(env, target_binder) };
+    if binder_obj_cls.is_null() {
+        return false;
+    }
+    let sys_cl = unsafe { jni_call_obj(env, binder_obj_cls, ctx.class_get_loader_mid, &[]) };
+    unsafe { jni_del_local_ref(env, binder_obj_cls) };
+    if sys_cl.is_null() {
+        return false;
+    }
+
+    let local_svc_cls =
+        unsafe { load_class_with_loader(env, sys_cl, ctx, "com.android.server.LocalServices") };
+    let aom_int_cls =
+        unsafe { load_class_with_loader(env, sys_cl, ctx, "android.app.AppOpsManagerInternal") };
+    let pps_int_cls = unsafe {
+        load_class_with_loader(
+            env,
+            sys_cl,
+            ctx,
+            "com.android.server.policy.PermissionPolicyInternal",
+        )
+    };
+    unsafe { jni_del_local_ref(env, sys_cl) };
+
+    let mut result = false;
+    if !local_svc_cls.is_null() && !aom_int_cls.is_null() && !pps_int_cls.is_null() {
+        let get_svc_mid = unsafe {
+            jni_get_static_method_id(
+                env,
+                local_svc_cls,
+                "getService",
+                "(Ljava/lang/Class;)Ljava/lang/Object;",
+            )
+        };
+        let aom_int = if !get_svc_mid.is_null() {
+            unsafe { jni_call_static_obj(env, local_svc_cls, get_svc_mid, &[aom_int_cls as jvalue]) }
+        } else {
+            ptr::null_mut()
+        };
+        let pps_int = if !get_svc_mid.is_null() {
+            unsafe { jni_call_static_obj(env, local_svc_cls, get_svc_mid, &[pps_int_cls as jvalue]) }
+        } else {
+            ptr::null_mut()
+        };
+
+        if !aom_int.is_null() && !pps_int.is_null() {
+            let pps_int_obj_cls = unsafe { jni_get_object_class(env, pps_int) };
+            let this0_fid = if !pps_int_obj_cls.is_null() {
+                unsafe {
+                    jni_get_field_id(
+                        env,
+                        pps_int_obj_cls,
+                        "this$0",
+                        "Lcom/android/server/policy/PermissionPolicyService;",
+                    )
+                }
+            } else {
+                ptr::null_mut()
+            };
+            let pps = if !this0_fid.is_null() {
+                unsafe { jni_get_obj_field(env, pps_int, this0_fid) }
+            } else {
+                ptr::null_mut()
+            };
+            let pps_cls = if !pps.is_null() {
+                unsafe { jni_get_object_class(env, pps) }
+            } else {
+                ptr::null_mut()
+            };
+            let cb_fid = if !pps_cls.is_null() {
+                unsafe {
+                    jni_get_field_id(
+                        env,
+                        pps_cls,
+                        "mAppOpsCallback",
+                        "Lcom/android/internal/app/IAppOpsCallback;",
+                    )
+                }
+            } else {
+                ptr::null_mut()
+            };
+            let pps_cb = if !cb_fid.is_null() {
+                unsafe { jni_get_obj_field(env, pps, cb_fid) }
+            } else {
+                ptr::null_mut()
+            };
+
+            let set_uid_mode_mid = unsafe {
+                jni_get_method_id(
+                    env,
+                    aom_int_cls,
+                    "setUidModeFromPermissionPolicy",
+                    "(IIILcom/android/internal/app/IAppOpsCallback;)V",
+                )
+            };
+
+            if !pps_cb.is_null() && !set_uid_mode_mid.is_null() {
+                let token = unsafe {
+                    jni_call_static_long(env, ctx.binder_cls, ctx.binder_clear_id_mid, &[])
+                };
+                let ok = unsafe {
+                    jni_call_void(
+                        env,
+                        aom_int,
+                        set_uid_mode_mid,
+                        &[
+                            op_code as u32 as jvalue,
+                            target_uid as u32 as jvalue,
+                            0u64, // AppOpsManager.MODE_ALLOWED
+                            pps_cb as jvalue,
+                        ],
+                    )
+                };
+                unsafe {
+                    jni_call_static_void(
+                        env,
+                        ctx.binder_cls,
+                        ctx.binder_restore_id_mid,
+                        &[token as u64],
+                    );
+                }
+                result = ok;
+                if ok {
+                    log_msg(
+                        LOG_INFO,
+                        &format!(
+                            "Granted OP_POST_PROMOTED_NOTIFICATIONS (op={op_code}) for uid={target_uid}"
+                        ),
+                    );
+                } else {
+                    log_msg(
+                        LOG_WARN,
+                        &format!("setUidModeFromPermissionPolicy failed for uid={target_uid}"),
+                    );
+                }
+            } else {
+                log_msg(
+                    LOG_WARN,
+                    "Could not resolve PermissionPolicyService.mAppOpsCallback or setUidModeFromPermissionPolicy",
+                );
+            }
+
+            unsafe {
+                jni_del_local_ref(env, pps_cb);
+                jni_del_local_ref(env, pps_cls);
+                jni_del_local_ref(env, pps);
+                jni_del_local_ref(env, pps_int_obj_cls);
+            }
+        }
+
+        unsafe {
+            jni_del_local_ref(env, aom_int);
+            jni_del_local_ref(env, pps_int);
+        }
+    }
+
+    unsafe {
+        jni_del_local_ref(env, local_svc_cls);
+        jni_del_local_ref(env, aom_int_cls);
+        jni_del_local_ref(env, pps_int_cls);
+    }
+    result
 }
 
 // --- ELF64 dynamic symbol resolver for `libart.so` via `dl_iterate_phdr` ---
@@ -861,6 +1233,66 @@ unsafe fn jni_call_static_int(
     let f: unsafe extern "C" fn(*mut JNIEnv, jclass, jmethodID, *const jvalue) -> jint =
         unsafe { std::mem::transmute(*(*env).add(JNI_CALL_STATIC_INT_METHOD_A)) };
     let res = unsafe { f(env, cls, mid, args.as_ptr()) };
+    if unsafe { jni_clear_exc(env) } {
+        return -1;
+    }
+    res
+}
+
+unsafe fn jni_get_field_id(env: *mut JNIEnv, cls: jclass, name: &str, sig: &str) -> jfieldID {
+    let (Ok(n), Ok(s)) = (CString::new(name), CString::new(sig)) else {
+        return ptr::null_mut();
+    };
+    let f: unsafe extern "C" fn(*mut JNIEnv, jclass, *const c_char, *const c_char) -> jfieldID =
+        unsafe { std::mem::transmute(*(*env).add(JNI_GET_FIELD_ID)) };
+    let fid = unsafe { f(env, cls, n.as_ptr(), s.as_ptr()) };
+    if unsafe { jni_clear_exc(env) } {
+        return ptr::null_mut();
+    }
+    fid
+}
+
+unsafe fn jni_get_obj_field(env: *mut JNIEnv, obj: jobject, fid: jfieldID) -> jobject {
+    let f: unsafe extern "C" fn(*mut JNIEnv, jobject, jfieldID) -> jobject =
+        unsafe { std::mem::transmute(*(*env).add(JNI_GET_OBJECT_FIELD)) };
+    let val = unsafe { f(env, obj, fid) };
+    if unsafe { jni_clear_exc(env) } {
+        return ptr::null_mut();
+    }
+    val
+}
+
+unsafe fn jni_call_static_long(
+    env: *mut JNIEnv,
+    cls: jclass,
+    mid: jmethodID,
+    args: &[jvalue],
+) -> jlong {
+    let f: unsafe extern "C" fn(*mut JNIEnv, jclass, jmethodID, *const jvalue) -> jlong =
+        unsafe { std::mem::transmute(*(*env).add(JNI_CALL_STATIC_LONG_METHOD_A)) };
+    let res = unsafe { f(env, cls, mid, args.as_ptr()) };
+    if unsafe { jni_clear_exc(env) } {
+        return 0;
+    }
+    res
+}
+
+unsafe fn jni_call_static_void(
+    env: *mut JNIEnv,
+    cls: jclass,
+    mid: jmethodID,
+    args: &[jvalue],
+) -> bool {
+    let f: unsafe extern "C" fn(*mut JNIEnv, jclass, jmethodID, *const jvalue) =
+        unsafe { std::mem::transmute(*(*env).add(JNI_CALL_STATIC_VOID_METHOD_A)) };
+    unsafe { f(env, cls, mid, args.as_ptr()) };
+    !unsafe { jni_clear_exc(env) }
+}
+
+unsafe fn jni_call_int(env: *mut JNIEnv, obj: jobject, mid: jmethodID, args: &[jvalue]) -> jint {
+    let f: unsafe extern "C" fn(*mut JNIEnv, jobject, jmethodID, *const jvalue) -> jint =
+        unsafe { std::mem::transmute(*(*env).add(JNI_CALL_INT_METHOD_A)) };
+    let res = unsafe { f(env, obj, mid, args.as_ptr()) };
     if unsafe { jni_clear_exc(env) } {
         return -1;
     }

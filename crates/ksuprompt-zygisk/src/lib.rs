@@ -172,7 +172,13 @@ pub struct ApiTable {
     pub hook_jni_native_methods:
         Option<unsafe extern "C" fn(*mut JNIEnv, *const c_char, *mut JNINativeMethod, c_int)>,
     pub plt_hook_register: Option<
-        unsafe extern "C" fn(libc::dev_t, libc::ino_t, *const c_char, *mut c_void, *mut *mut c_void),
+        unsafe extern "C" fn(
+            libc::dev_t,
+            libc::ino_t,
+            *const c_char,
+            *mut c_void,
+            *mut *mut c_void,
+        ),
     >,
     pub exempt_fd: Option<unsafe extern "C" fn(c_int) -> bool>,
     pub plt_hook_commit: Option<unsafe extern "C" fn() -> bool>,
@@ -272,9 +278,10 @@ unsafe extern "C" fn post_app_specialize(impl_ptr: *mut c_void, _args: *const Ap
         unsafe {
             let api = (*state).api;
             if !api.is_null()
-                && let Some(set_opt) = (*api).set_option {
-                    set_opt((*api).impl_ptr, OPT_DLCLOSE_MODULE_LIBRARY);
-                }
+                && let Some(set_opt) = (*api).set_option
+            {
+                set_opt((*api).impl_ptr, OPT_DLCLOSE_MODULE_LIBRARY);
+            }
         }
     }
 }
@@ -298,20 +305,27 @@ unsafe extern "C" fn post_server_specialize(
     }
 
     if !unsafe { install_binder_bridge_hook(env) } {
-        log_msg(LOG_ERROR, "Failed to install KsuPrompt Binder bridge hook in system_server");
+        log_msg(
+            LOG_ERROR,
+            "Failed to install KsuPrompt Binder bridge hook in system_server",
+        );
         unsafe {
             let api = (*state).api;
             if !api.is_null()
-                && let Some(set_opt) = (*api).set_option {
-                    set_opt((*api).impl_ptr, OPT_DLCLOSE_MODULE_LIBRARY);
-                }
+                && let Some(set_opt) = (*api).set_option
+            {
+                set_opt((*api).impl_ptr, OPT_DLCLOSE_MODULE_LIBRARY);
+            }
         }
     }
 }
 
 unsafe fn install_binder_bridge_hook(env: *mut JNIEnv) -> bool {
     let Some(set_table_override) = resolve_libart_symbol(SET_TABLE_OVERRIDE_SYM) else {
-        log_msg(LOG_ERROR, "Could not resolve art::JNIEnvExt::SetTableOverride in libart.so");
+        log_msg(
+            LOG_ERROR,
+            "Could not resolve art::JNIEnvExt::SetTableOverride in libart.so",
+        );
         return false;
     };
 
@@ -321,7 +335,10 @@ unsafe fn install_binder_bridge_hook(env: *mut JNIEnv) -> bool {
     let ctx_local = unsafe { jni_find_class(env, "android/content/Context") };
 
     if binder_local.is_null() || parcel_local.is_null() || at_local.is_null() {
-        log_msg(LOG_ERROR, "Failed to find Binder/Parcel/ActivityThread classes");
+        log_msg(
+            LOG_ERROR,
+            "Failed to find Binder/Parcel/ActivityThread classes",
+        );
         return false;
     }
 
@@ -345,7 +362,12 @@ unsafe fn install_binder_bridge_hook(env: *mut JNIEnv) -> bool {
     let parcel_write_no_exc_mid =
         unsafe { jni_get_method_id(env, parcel_cls, "writeNoException", "()V") };
     let parcel_write_binder_mid = unsafe {
-        jni_get_method_id(env, parcel_cls, "writeStrongBinder", "(Landroid/os/IBinder;)V")
+        jni_get_method_id(
+            env,
+            parcel_cls,
+            "writeStrongBinder",
+            "(Landroid/os/IBinder;)V",
+        )
     };
     let parcel_write_int_mid = unsafe { jni_get_method_id(env, parcel_cls, "writeInt", "(I)V") };
     let parcel_recycle_mid = unsafe { jni_get_method_id(env, parcel_cls, "recycle", "()V") };
@@ -367,7 +389,12 @@ unsafe fn install_binder_bridge_hook(env: *mut JNIEnv) -> bool {
         )
     };
     let get_sys_ctx_mid = unsafe {
-        jni_get_method_id(env, at_cls, "getSystemContext", "()Landroid/app/ContextImpl;")
+        jni_get_method_id(
+            env,
+            at_cls,
+            "getSystemContext",
+            "()Landroid/app/ContextImpl;",
+        )
     };
     let get_activity_token_mid = if !ctx_local.is_null() {
         let mid = unsafe {
@@ -390,7 +417,10 @@ unsafe fn install_binder_bridge_hook(env: *mut JNIEnv) -> bool {
         || current_at_mid.is_null()
         || get_app_thread_mid.is_null()
     {
-        log_msg(LOG_ERROR, "Failed to resolve required Binder/Parcel/ActivityThread method IDs");
+        log_msg(
+            LOG_ERROR,
+            "Failed to resolve required Binder/Parcel/ActivityThread method IDs",
+        );
         return false;
     }
 
@@ -420,14 +450,21 @@ unsafe fn install_binder_bridge_hook(env: *mut JNIEnv) -> bool {
     HOOK_CTX.store(ctx, Ordering::Release);
 
     unsafe {
-        ptr::copy_nonoverlapping(cur_table, ptr::addr_of_mut!(HOOKED_JNI_TABLE[0]), JNI_TABLE_SLOTS);
+        ptr::copy_nonoverlapping(
+            cur_table,
+            ptr::addr_of_mut!(HOOKED_JNI_TABLE[0]),
+            JNI_TABLE_SLOTS,
+        );
         HOOKED_JNI_TABLE[JNI_CALL_BOOLEAN_METHOD_V] =
             call_boolean_method_v_hook as *const () as *const c_void;
         let set_override: SetTableOverrideFn = std::mem::transmute(set_table_override);
         set_override(ptr::addr_of!(HOOKED_JNI_TABLE[0]));
     }
 
-    log_msg(LOG_INFO, "Installed KsuPrompt Binder bridge hook in system_server");
+    log_msg(
+        LOG_INFO,
+        "Installed KsuPrompt Binder bridge hook in system_server",
+    );
     true
 }
 
@@ -470,11 +507,13 @@ unsafe fn handle_ksuprompt_transact(
     }
 
     // Only root (uid == 0) may request system_server's IApplicationThread.
-    let calling_uid = unsafe {
-        jni_call_static_int(env, ctx.binder_cls, ctx.get_calling_uid_mid, &[])
-    };
+    let calling_uid =
+        unsafe { jni_call_static_int(env, ctx.binder_cls, ctx.get_calling_uid_mid, &[]) };
     if calling_uid != 0 {
-        log_msg(LOG_WARN, &format!("Rejecting _KSP bridge call from non-root callingUid={calling_uid}"));
+        log_msg(
+            LOG_WARN,
+            &format!("Rejecting _KSP bridge call from non-root callingUid={calling_uid}"),
+        );
         return false;
     }
 
@@ -543,7 +582,8 @@ unsafe fn handle_ksuprompt_transact(
 
                 if !at_binder.is_null() {
                     let pid = unsafe { libc::getpid() } as jint;
-                    let ok1 = unsafe { jni_call_void(env, reply, ctx.parcel_write_no_exc_mid, &[]) };
+                    let ok1 =
+                        unsafe { jni_call_void(env, reply, ctx.parcel_write_no_exc_mid, &[]) };
                     let ok2 = ok1
                         && unsafe {
                             jni_call_void(
@@ -573,7 +613,10 @@ unsafe fn handle_ksuprompt_transact(
                         };
                     if ok4 {
                         handled = true;
-                        log_msg(LOG_INFO, "Dispatched IApplicationThread to ksuprompt-host via activity bridge");
+                        log_msg(
+                            LOG_INFO,
+                            "Dispatched IApplicationThread to ksuprompt-host via activity bridge",
+                        );
                     } else {
                         log_msg(LOG_WARN, "Failed writing bridge reply parcel");
                     }
@@ -651,10 +694,11 @@ unsafe extern "C" fn dl_iter_cb(
     }
     let ctx = unsafe { &mut *(data as *mut DlSearchCtx) };
     if let Ok(bytes) = std::fs::read(name.as_ref())
-        && let Some(sym_val) = find_elf64_symbol_vaddr(&bytes, ctx.target_sym) {
-            ctx.found_addr = (info.dlpi_addr as usize).wrapping_add(sym_val as usize);
-            return 1;
-        }
+        && let Some(sym_val) = find_elf64_symbol_vaddr(&bytes, ctx.target_sym)
+    {
+        ctx.found_addr = (info.dlpi_addr as usize).wrapping_add(sym_val as usize);
+        return 1;
+    }
     0
 }
 
@@ -663,13 +707,19 @@ fn find_elf64_symbol_vaddr(bytes: &[u8], target: &str) -> Option<u64> {
         return None;
     }
     let read_u16 = |off: usize| -> Option<u16> {
-        Some(u16::from_le_bytes(bytes.get(off..off + 2)?.try_into().ok()?))
+        Some(u16::from_le_bytes(
+            bytes.get(off..off + 2)?.try_into().ok()?,
+        ))
     };
     let read_u32 = |off: usize| -> Option<u32> {
-        Some(u32::from_le_bytes(bytes.get(off..off + 4)?.try_into().ok()?))
+        Some(u32::from_le_bytes(
+            bytes.get(off..off + 4)?.try_into().ok()?,
+        ))
     };
     let read_u64 = |off: usize| -> Option<u64> {
-        Some(u64::from_le_bytes(bytes.get(off..off + 8)?.try_into().ok()?))
+        Some(u64::from_le_bytes(
+            bytes.get(off..off + 8)?.try_into().ok()?,
+        ))
     };
 
     let e_shoff = read_u64(40)? as usize;
@@ -817,12 +867,7 @@ unsafe fn jni_call_static_int(
     res
 }
 
-unsafe fn jni_call_obj(
-    env: *mut JNIEnv,
-    obj: jobject,
-    mid: jmethodID,
-    args: &[jvalue],
-) -> jobject {
+unsafe fn jni_call_obj(env: *mut JNIEnv, obj: jobject, mid: jmethodID, args: &[jvalue]) -> jobject {
     let f: unsafe extern "C" fn(*mut JNIEnv, jobject, jmethodID, *const jvalue) -> jobject =
         unsafe { std::mem::transmute(*(*env).add(JNI_CALL_OBJECT_METHOD_A)) };
     let res = unsafe { f(env, obj, mid, args.as_ptr()) };

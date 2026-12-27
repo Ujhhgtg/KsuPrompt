@@ -23,13 +23,7 @@ impl HostConnection {
 }
 
 pub fn bind_abstract_listener(name: &str) -> Result<OwnedFd> {
-    let fd = unsafe {
-        libc::socket(
-            libc::AF_UNIX,
-            libc::SOCK_STREAM | libc::SOCK_CLOEXEC,
-            0,
-        )
-    };
+    let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
     if fd < 0 {
         return Err(io::Error::last_os_error()).context("socket(AF_UNIX)");
     }

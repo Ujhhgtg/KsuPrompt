@@ -9,8 +9,7 @@
 
 use anyhow::{Context, Result, bail};
 use ksu_uapi::{
-    AppProfile, KSU_INVALID_APPID, KsuDriver, packages_for_appid_from_list, uid_app_id,
-    uid_user_id,
+    AppProfile, KSU_INVALID_APPID, KsuDriver, packages_for_appid_from_list, uid_app_id, uid_user_id,
 };
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -143,7 +142,11 @@ fn cmd_status(args: &[String]) -> Result<()> {
             }
             "--manager-uid" => {
                 i += 1;
-                manager_uid = Some(args.get(i).context("missing --manager-uid value")?.parse()?);
+                manager_uid = Some(
+                    args.get(i)
+                        .context("missing --manager-uid value")?
+                        .parse()?,
+                );
             }
             other => bail!("unknown flag: {other}"),
         }
@@ -155,13 +158,16 @@ fn cmd_status(args: &[String]) -> Result<()> {
     drop(driver);
 
     let mgr_uid = resolve_manager_uid(manager_uid)?;
-    let (exists, key, allow_su) = run_in_manager_child(mgr_uid, || -> Result<(bool, Option<String>, Option<bool>)> {
-        let drv = KsuDriver::open().context("open ksu_driver in manager child")?;
-        match drv.get_app_profile(uid as i32)? {
-            Some(p) => Ok((true, Some(p.key_str().to_string()), Some(p.allow_su))),
-            None => Ok((false, None, None)),
-        }
-    })?;
+    let (exists, key, allow_su) = run_in_manager_child(
+        mgr_uid,
+        || -> Result<(bool, Option<String>, Option<bool>)> {
+            let drv = KsuDriver::open().context("open ksu_driver in manager child")?;
+            match drv.get_app_profile(uid as i32)? {
+                Some(p) => Ok((true, Some(p.key_str().to_string()), Some(p.allow_su))),
+                None => Ok((false, None, None)),
+            }
+        },
+    )?;
 
     let out = StatusOutput {
         uid,
@@ -195,7 +201,11 @@ fn cmd_grant(args: &[String]) -> Result<()> {
             }
             "--manager-uid" => {
                 i += 1;
-                manager_uid = Some(args.get(i).context("missing --manager-uid value")?.parse()?);
+                manager_uid = Some(
+                    args.get(i)
+                        .context("missing --manager-uid value")?
+                        .parse()?,
+                );
             }
             "--restart" => {
                 restart = true;
@@ -276,9 +286,10 @@ fn cmd_grant(args: &[String]) -> Result<()> {
                 .args(["force-stop", "--user", &user_id.to_string(), pkg])
                 .output();
             if let Ok(o) = output
-                && o.status.success() {
-                    stopped_packages.push(pkg.clone());
-                }
+                && o.status.success()
+            {
+                stopped_packages.push(pkg.clone());
+            }
         }
 
         let target_component = launch_component.or_else(|| {
@@ -392,7 +403,8 @@ where
             switch_to_manager_identity(manager_uid).map_err(|e| format!("{e:#}"))?;
             f().map_err(|e| format!("{e:#}"))
         })();
-        let payload = serde_json::to_vec(&outcome).unwrap_or_else(|_| b"{\"Err\":\"serialize\"}".to_vec());
+        let payload =
+            serde_json::to_vec(&outcome).unwrap_or_else(|_| b"{\"Err\":\"serialize\"}".to_vec());
         let _ = writer.write_all(&payload);
         let _ = writer.flush();
         unsafe { libc::_exit(if outcome.is_ok() { 0 } else { 2 }) };
@@ -402,7 +414,9 @@ where
     drop(write_fd);
     let mut reader = std::fs::File::from(read_fd);
     let mut buf = Vec::new();
-    reader.read_to_end(&mut buf).context("read manager child pipe")?;
+    reader
+        .read_to_end(&mut buf)
+        .context("read manager child pipe")?;
 
     let mut status: libc::c_int = 0;
     loop {

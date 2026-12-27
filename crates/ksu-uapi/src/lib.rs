@@ -8,8 +8,6 @@ use std::io;
 use std::mem::size_of;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
-pub const KERNEL_SU_UAPI_VERSION: u32 = 7;
-
 pub const KSU_INSTALL_MAGIC1: u32 = 0xDEAD_BEEF;
 pub const KSU_INSTALL_MAGIC2: u32 = 0xCAFE_BABE;
 
@@ -51,8 +49,12 @@ pub const KSU_IOCTL_UID_SHOULD_UMOUNT: u32 = ioc(IOC_READ | IOC_WRITE, b'K', 9, 
 pub const KSU_IOCTL_GET_MANAGER_APPID: u32 = ioc(IOC_READ, b'K', 10, 0);
 pub const KSU_IOCTL_GET_APP_PROFILE: u32 = ioc(IOC_READ | IOC_WRITE, b'K', 11, 0);
 pub const KSU_IOCTL_SET_APP_PROFILE: u32 = ioc(IOC_WRITE, b'K', 12, 0);
-pub const KSU_IOCTL_GET_UID_POLICY_SNAPSHOT: u32 =
-    ioc(IOC_READ | IOC_WRITE, b'K', 24, size_of::<KsuGetUidPolicySnapshotCmd>());
+pub const KSU_IOCTL_GET_UID_POLICY_SNAPSHOT: u32 = ioc(
+    IOC_READ | IOC_WRITE,
+    b'K',
+    24,
+    size_of::<KsuGetUidPolicySnapshotCmd>(),
+);
 pub const KSU_IOCTL_GET_UID_POLICY_EVENT_FD: u32 =
     ioc(IOC_WRITE, b'K', 25, size_of::<KsuGetUidPolicyEventFdCmd>());
 
@@ -195,7 +197,11 @@ impl AppProfile {
     }
 
     pub fn key_str(&self) -> &str {
-        let end = self.key.iter().position(|&b| b == 0).unwrap_or(self.key.len());
+        let end = self
+            .key
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(self.key.len());
         std::str::from_utf8(&self.key[..end]).unwrap_or("")
     }
 
@@ -305,9 +311,10 @@ pub fn scan_driver_fd() -> io::Result<Option<RawFd>> {
         };
         let link_path = format!("/proc/self/fd/{fd_num}");
         if let Ok(target) = fs::read_link(&link_path)
-            && target.to_string_lossy() == DRIVER_FD_NAME {
-                return Ok(Some(fd_num));
-            }
+            && target.to_string_lossy() == DRIVER_FD_NAME
+        {
+            return Ok(Some(fd_num));
+        }
     }
     Ok(None)
 }
@@ -455,7 +462,10 @@ impl KsuDriver {
                 Err(e) if e.raw_os_error() == Some(libc::ENOSPC) => {
                     let needed = (cmd.count as usize).max(capacity.saturating_mul(2));
                     if needed > u16::MAX as usize + 16 {
-                        bail!("uid policy snapshot count unreasonably large: {}", cmd.count);
+                        bail!(
+                            "uid policy snapshot count unreasonably large: {}",
+                            cmd.count
+                        );
                     }
                     capacity = needed;
                 }
@@ -533,9 +543,10 @@ pub fn pick_primary(apps: &[SharedUidPackage]) -> Option<&SharedUidPackage> {
         .collect();
 
     if let Some((_, preferred_pkg)) = PREFERRED_PKG_BY_SUID.iter().find(|(k, _)| *k == suid)
-        && let Some(hit) = group.iter().find(|a| a.package_name == *preferred_pkg) {
-            return Some(*hit);
-        }
+        && let Some(hit) = group.iter().find(|a| a.package_name == *preferred_pkg)
+    {
+        return Some(*hit);
+    }
 
     group.sort_by(|a, b| {
         a.package_name
@@ -555,9 +566,10 @@ pub fn packages_for_appid_from_list(content: &str, app_id: u32) -> Vec<String> {
             continue;
         };
         if let Ok(uid) = uid_str.parse::<u32>()
-            && uid == app_id {
-                pkgs.push(pkg.to_string());
-            }
+            && uid == app_id
+        {
+            pkgs.push(pkg.to_string());
+        }
     }
     pkgs.sort();
     pkgs.dedup();

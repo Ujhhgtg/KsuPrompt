@@ -10,7 +10,9 @@ use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 
 use crate::elf::{parse_bpf_elf, patch_map_relocations};
 use crate::ringbuf::RingBuffer;
-use crate::sys::{KprobeAttachment, attach_kprobe, bpf_map_create, bpf_prog_load_kprobe, raise_memlock_rlimit};
+use crate::sys::{
+    KprobeAttachment, attach_kprobe, bpf_map_create, bpf_prog_load_kprobe, raise_memlock_rlimit,
+};
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,7 +27,11 @@ pub struct SuAttemptEvent {
 
 impl SuAttemptEvent {
     pub fn comm_str(&self) -> &str {
-        let end = self.comm.iter().position(|&b| b == 0).unwrap_or(self.comm.len());
+        let end = self
+            .comm
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(self.comm.len());
         std::str::from_utf8(&self.comm[..end]).unwrap_or("")
     }
 
@@ -75,8 +81,8 @@ impl EbpfObserver {
             owned_maps.push(fd);
         }
 
-        let (events_fd, ring_size) =
-            events_ring_size.ok_or_else(|| anyhow::anyhow!("eBPF object missing `events` ringbuf map"))?;
+        let (events_fd, ring_size) = events_ring_size
+            .ok_or_else(|| anyhow::anyhow!("eBPF object missing `events` ringbuf map"))?;
 
         let mut owned_progs = Vec::new();
         let mut attachments = Vec::new();
@@ -141,18 +147,10 @@ mod tests {
     #[test]
     fn compile_and_parse_observe_bpf_object() {
         let src = concat!(env!("CARGO_MANIFEST_DIR"), "/bpf/observe.bpf.c");
-        let out = std::env::temp_dir().join(format!("ksuprompt_test_observe_{}.o", std::process::id()));
+        let out =
+            std::env::temp_dir().join(format!("ksuprompt_test_observe_{}.o", std::process::id()));
         let status = Command::new("clang")
-            .args([
-                "-target",
-                "bpf",
-                "-O2",
-                "-Wall",
-                "-Werror",
-                "-c",
-                src,
-                "-o",
-            ])
+            .args(["-target", "bpf", "-O2", "-Wall", "-Werror", "-c", src, "-o"])
             .arg(&out)
             .status()
             .expect("clang must be available for BPF compilation");
@@ -164,11 +162,25 @@ mod tests {
         let parsed = parse_bpf_elf(&bytes).expect("parse_bpf_elf failed");
         assert_eq!(parsed.license, "Dual MIT/GPL");
         assert_eq!(parsed.maps.len(), 2);
-        assert!(parsed.maps.iter().any(|m| m.name == "events" && m.map_type == 27));
-        assert!(parsed.maps.iter().any(|m| m.name == "rate_limit" && m.map_type == 9));
+        assert!(
+            parsed
+                .maps
+                .iter()
+                .any(|m| m.name == "events" && m.map_type == 27)
+        );
+        assert!(
+            parsed
+                .maps
+                .iter()
+                .any(|m| m.name == "rate_limit" && m.map_type == 9)
+        );
 
         assert_eq!(parsed.programs.len(), 2);
-        let syms: Vec<&str> = parsed.programs.iter().map(|p| p.attach_symbol.as_str()).collect();
+        let syms: Vec<&str> = parsed
+            .programs
+            .iter()
+            .map(|p| p.attach_symbol.as_str())
+            .collect();
         assert!(syms.contains(&"__arm64_sys_execve"));
         assert!(syms.contains(&"__arm64_sys_execveat"));
 
@@ -176,7 +188,11 @@ mod tests {
         fake_fds.insert("events".to_string(), 11);
         fake_fds.insert("rate_limit".to_string(), 12);
         for prog in &parsed.programs {
-            assert!(!prog.relocs.is_empty(), "expected map relocations in {}", prog.section);
+            assert!(
+                !prog.relocs.is_empty(),
+                "expected map relocations in {}",
+                prog.section
+            );
             let patched = patch_map_relocations(prog, &parsed.maps, &fake_fds).unwrap();
             assert_eq!(patched.len(), prog.insns.len());
         }

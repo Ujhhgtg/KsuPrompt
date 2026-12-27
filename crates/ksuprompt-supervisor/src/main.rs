@@ -5,9 +5,7 @@ mod policy;
 mod store;
 
 use anyhow::{Context, Result};
-use ksu_uapi::{
-    KSU_INVALID_APPID, is_ordinary_app_uid, packages_for_appid_from_list, uid_app_id,
-};
+use ksu_uapi::{KSU_INVALID_APPID, is_ordinary_app_uid, packages_for_appid_from_list, uid_app_id};
 use ksuprompt_ebpf::{EbpfObserver, SuAttemptEvent};
 use ksuprompt_proto::{HostToSupervisor, PackageEntry, PromptStatusKind, SupervisorToHost};
 use serde::Deserialize;
@@ -27,6 +25,7 @@ use crate::store::{IgnoreStore, PromptInstallIdentity};
 
 const DEFAULT_DATA_DIR: &str = "/data/adb/ksuprompt";
 const PROMPT_DEBOUNCE_SECS: u64 = 3;
+const POLICY_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ActionKind {
@@ -294,11 +293,7 @@ impl Supervisor {
             let granted_ids: Vec<u64> = st
                 .prompts_by_id
                 .values()
-                .filter(|p| {
-                    next.allowed_uids.contains(&p.uid)
-                        || (next.manager_appid != KSU_INVALID_APPID
-                            && uid_app_id(p.uid) == next.manager_appid)
-                })
+                .filter(|p| next.allows(p.uid))
                 .map(|p| p.prompt_id)
                 .collect();
             for pid in granted_ids {
@@ -332,9 +327,10 @@ impl Supervisor {
                 return;
             }
             if let Some(last) = st.last_prompt_at.get(&uid)
-                && last.elapsed() < Duration::from_secs(PROMPT_DEBOUNCE_SECS) {
-                    return;
-                }
+                && last.elapsed() < Duration::from_secs(PROMPT_DEBOUNCE_SECS)
+            {
+                return;
+            }
             if !st.system_context_ready {
                 log::info!(
                     "Observed su attempt uid={} pid={} comm={} (host not ready yet)",
@@ -349,8 +345,7 @@ impl Supervisor {
             };
             let req_id = self.next_req_id.fetch_add(1, Ordering::Relaxed);
             st.in_flight_observe_uids.insert(uid);
-            st.pending_queries
-                .insert(req_id, QueryKind::ObservePrompt);
+            st.pending_queries.insert(req_id, QueryKind::ObservePrompt);
             (conn, req_id)
         };
 
@@ -464,9 +459,10 @@ impl Supervisor {
         };
 
         if let Some((conn, msg)) = maybe_post
-            && let Err(e) = conn.send(&msg) {
-                log::warn!("PostPrompt failed for uid={uid}: {e:#}");
-            }
+            && let Err(e) = conn.send(&msg)
+        {
+            log::warn!("PostPrompt failed for uid={uid}: {e:#}");
+        }
     }
 
     fn handle_action_token(&self, token: &str, is_dismiss: bool) {
@@ -532,7 +528,10 @@ impl Supervisor {
 
         // 1. Re-verify KernelSU state: if already authorized externally, do not rewrite.
         if self.policy.is_uid_allowed(prompt.uid) {
-            log::info!("UID {} already authorized externally; canceling prompt", prompt.uid);
+            log::info!(
+                "UID {} already authorized externally; canceling prompt",
+                prompt.uid
+            );
             if let Some(conn) = host_opt {
                 let _ = conn.send(&SupervisorToHost::CancelPrompt {
                     prompt_id: prompt.prompt_id,
@@ -548,7 +547,10 @@ impl Supervisor {
             .and_then(|conn| self.sync_query_uid(conn, prompt.uid, Duration::from_secs(5)));
 
         let Some(fresh) = fresh_info else {
-            log::warn!("Cannot verify live package state for uid={}; aborting grant", prompt.uid);
+            log::warn!(
+                "Cannot verify live package state for uid={}; aborting grant",
+                prompt.uid
+            );
             if let Some(conn) = host_opt {
                 let _ = conn.send(&SupervisorToHost::UpdatePromptStatus {
                     prompt_id: prompt.prompt_id,
@@ -562,7 +564,8 @@ impl Supervisor {
             return;
         };
 
-        let fresh_id = PromptInstallIdentity::from_packages(fresh.uid, fresh.user_id, &fresh.packages);
+        let fresh_id =
+            PromptInstallIdentity::from_packages(fresh.uid, fresh.user_id, &fresh.packages);
         if fresh.packages.is_empty()
             || fresh_id != prompt.identity
             || !verify_uid_in_packages_list(prompt.uid, &fresh.packages)
@@ -628,8 +631,7 @@ impl Supervisor {
 
         match result {
             Ok(out) if out.status.success() => {
-                let parsed: Option<AuthorizeGrantOutput> =
-                    serde_json::from_slice(&out.stdout).ok();
+                let parsed: Option<AuthorizeGrantOutput> = serde_json::from_slice(&out.stdout).ok();
                 match parsed {
                     Some(g) if g.granted => {
                         let (status, ttl) = if restart {
@@ -676,7 +678,10 @@ impl Supervisor {
             }
             Ok(out) => {
                 let stderr = String::from_utf8_lossy(&out.stderr);
-                log::error!("ksuprompt-authorize failed for uid={}: {stderr}", prompt.uid);
+                log::error!(
+                    "ksuprompt-authorize failed for uid={}: {stderr}",
+                    prompt.uid
+                );
                 let _ = conn.send(&SupervisorToHost::UpdatePromptStatus {
                     prompt_id: prompt.prompt_id,
                     user_id: prompt.user_id,
@@ -726,18 +731,17 @@ impl Supervisor {
             return None;
         }
         let guard = slot.done.lock().unwrap();
-        let (mut guard, _) = slot.cvar.wait_timeout_while(guard, timeout, |v| v.is_none()).unwrap();
+        let (mut guard, _) = slot
+            .cvar
+            .wait_timeout_while(guard, timeout, |v| v.is_none())
+            .unwrap();
         self.state.lock().unwrap().pending_queries.remove(&req_id);
         guard.take()
     }
 
     /// Cancel stale notifications on a newly connected host and re-post active prompts
     /// with freshly rotated random action tokens.
-    fn republish_all_prompts_locked(
-        &self,
-        st: &mut SupervisorState,
-        conn: &Arc<HostConnection>,
-    ) {
+    fn republish_all_prompts_locked(&self, st: &mut SupervisorState, conn: &Arc<HostConnection>) {
         let _ = conn.send(&SupervisorToHost::CancelAllPrompts);
         st.token_to_action.clear();
 
@@ -753,8 +757,11 @@ impl Supervisor {
             p.ignore_token = random_hex(16);
             p.delete_token = random_hex(16);
 
-            let package_names: Vec<String> =
-                p.packages.iter().map(|pkg| pkg.package_name.clone()).collect();
+            let package_names: Vec<String> = p
+                .packages
+                .iter()
+                .map(|pkg| pkg.package_name.clone())
+                .collect();
             let msg = SupervisorToHost::PostPrompt {
                 prompt_id: p.prompt_id,
                 uid: p.uid,
@@ -779,8 +786,10 @@ fn insert_prompt_locked(st: &mut SupervisorState, p: PendingPrompt) {
     st.uid_to_prompt.insert(p.uid, pid);
     st.token_to_action
         .insert(p.allow_only_token.clone(), (pid, ActionKind::AllowOnly));
-    st.token_to_action
-        .insert(p.allow_restart_token.clone(), (pid, ActionKind::AllowRestart));
+    st.token_to_action.insert(
+        p.allow_restart_token.clone(),
+        (pid, ActionKind::AllowRestart),
+    );
     st.token_to_action
         .insert(p.ignore_token.clone(), (pid, ActionKind::Ignore));
     st.token_to_action
@@ -878,7 +887,9 @@ impl DaemonLock {
                 break;
             }
             let err = std::io::Error::last_os_error();
-            if err.raw_os_error() == Some(libc::EWOULDBLOCK) || err.raw_os_error() == Some(libc::EAGAIN) {
+            if err.raw_os_error() == Some(libc::EWOULDBLOCK)
+                || err.raw_os_error() == Some(libc::EAGAIN)
+            {
                 if Instant::now() < deadline {
                     std::thread::sleep(Duration::from_millis(100));
                     continue;
@@ -909,8 +920,10 @@ fn run() -> Result<()> {
         let _ = fs::set_permissions(&cfg.data_dir, fs::Permissions::from_mode(0o700));
     }
 
-    let Some(_daemon_lock) =
-        DaemonLock::acquire(&cfg.data_dir.join("supervisor.lock"), Duration::from_secs(3))?
+    let Some(_daemon_lock) = DaemonLock::acquire(
+        &cfg.data_dir.join("supervisor.lock"),
+        Duration::from_secs(3),
+    )?
     else {
         log::info!("Another ksupromptd instance already holds supervisor.lock; exiting");
         return Ok(());
@@ -984,6 +997,7 @@ fn run() -> Result<()> {
 
     log::info!("ksupromptd running (uid={})", unsafe { libc::getuid() });
 
+    let mut last_policy_poll = Instant::now();
     while !SHUTDOWN_FLAG.load(Ordering::Relaxed) {
         if let Some(obs) = observer.as_mut() {
             match obs.poll_events(500, |ev| supervisor.on_su_attempt(ev)) {
@@ -995,6 +1009,17 @@ fn run() -> Result<()> {
             }
         } else {
             std::thread::sleep(Duration::from_millis(500));
+        }
+
+        if last_policy_poll.elapsed() >= POLICY_POLL_INTERVAL {
+            last_policy_poll = Instant::now();
+            let policy = supervisor.policy.poll_pending(|| {
+                let st = supervisor.state.lock().unwrap();
+                st.uid_to_prompt.keys().copied().collect()
+            });
+            if let Some(next) = policy {
+                supervisor.on_policy_changed(next);
+            }
         }
     }
 
@@ -1020,7 +1045,10 @@ mod tests {
             .unwrap()
             .expect("first acquire should succeed");
         let lock2 = DaemonLock::acquire(&lock_path, Duration::from_millis(50)).unwrap();
-        assert!(lock2.is_none(), "second acquire must fail while lock1 is held");
+        assert!(
+            lock2.is_none(),
+            "second acquire must fail while lock1 is held"
+        );
 
         drop(lock1);
         let lock3 = DaemonLock::acquire(&lock_path, Duration::from_millis(50)).unwrap();

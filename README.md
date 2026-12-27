@@ -4,15 +4,15 @@
 [![Release](https://img.shields.io/github/v/release/Ujhhgtg/KsuPrompt)](https://github.com/Ujhhgtg/KsuPrompt/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Asynchronous `su` authorization notifications for official **KernelSU** (`v3.3.2+`, UAPI v7) on ARM64 Android devices.
+Asynchronous `su` authorization notifications for **KernelSU** and compatible forks on ARM64 Android devices.
 
-When an unauthorized app attempts to execute `/system/bin/su`, KernelSU immediately returns `ENOENT` as usual—preserving KernelSU's stealth model. In the background, **KsuPrompt** observes the attempt via a lightweight eBPF kprobe and posts a high-priority notification with three actions: **Allow**, **Allow & Restart**, and **Ignore**. Tapping an action updates KernelSU's native policy directly, and all grants remain fully visible and revocable in the official Manager.
+When an unauthorized app attempts to execute `/system/bin/su`, **KsuPrompt** observes the attempt via a lightweight eBPF kprobe and posts a high-priority notification. Choose **Allow**, **Allow & Restart**, or **Ignore**. You can review and revoke grants in your KernelSU manager.
 
 ## Features
 
 - **Zero target-app injection & zero companion APK**: Ships as a single KernelSU/Zygisk module ZIP with no extra installed app.
 - **Universal eBPF observer**: Uses an eBPF object attached to `__arm64_sys_execve` and `__arm64_sys_execveat` with a zero-dependency ELF/BPF loader. Works on stock ARM64 GKI 5.10–6.12+ kernels without `CONFIG_FTRACE_SYSCALLS`, BTF/CO-RE, or per-KMI builds.
-- **Native KernelSU profile compatibility**: Grants root through a short-lived child process that switches to the KernelSU Manager UID, writes a Manager-compatible `app_profile` v4 default root profile (`allow_su=true`, `use_default=true`, `u:r:ksu:s0`, `FLAG_KSU_NO_NEW_PRIVS`) using Manager's `pickPrimary()` shared-UID key rules, verifies readback, and tracks external Manager changes via `GET_UID_POLICY_EVENT_FD`.
+- **Native KernelSU profile compatibility**: Grants root through a short-lived child process that switches to the KernelSU Manager UID, writes a Manager-compatible `app_profile` v4 default root profile using Manager's `pickPrimary()` shared-UID key rules, verifies readback, and dismisses pending prompts when you grant access in the manager.
 - **Multi-user, Work Profile & Shared UID aware**: Handles full UIDs, binds prompts to exact installation identity, and persists upgrade-preserving ignore entries.
 - **Prevents ColorOS from fucking up our notifications**: Fixes notification banner not showing up despite `HIGH` notification importance on ColorOS devices.
 - **Late-load & repeated soft-reboot safe**: Supports KernelSU `late-load` and soft reboots.
@@ -27,8 +27,8 @@ When an unauthorized app attempts to execute `/system/bin/su`, KernelSU immediat
         ┌─────────────┼─────────────┐
         │             │             │
         ▼             ▼             ▼
-  GET_UID_POLICY   Abstract      ksuprompt-authorize
-  _EVENT_FD        Unix IPC      (forks Manager-UID child,
+  Policy events   Abstract      ksuprompt-authorize
+  or UID polling  Unix IPC      (forks Manager-UID child,
   (external sync)  + 32B token   GET/SET_APP_PROFILE + readback,
                       │          am force-stop / am start)
                       ▼
@@ -43,8 +43,19 @@ When an unauthorized app attempts to execute `/system/bin/su`, KernelSU immediat
 - **Architecture**: `arm64-v8a` (`aarch64`)
 - **Kernel**: Android GKI 5.10+ (or custom Linux 5.10+ kernel with `CONFIG_BPF_SYSCALL=y`, `CONFIG_KPROBES=y`, `CONFIG_KPROBE_EVENTS=y`, `CONFIG_BPF_EVENTS=y`)
 - **Android**: Android 11+ (API 30+)
-- **Root**: Official KernelSU `v3.3.2+` (UAPI v7)
+- **Root**: KernelSU v3.3.0+ or a fork with UAPI 2+, compatible v4 app profiles, and the standard `/system/bin/su` path
 - **Zygisk**: Any Zygisk implementation (e.g., ZygiskNext, ReZygisk, NeoZygisk, YukiZygisk)
+
+### KernelSU forks
+
+KsuPrompt checks the driver's actual capabilities at startup. The following examples are based on upstream source and ABI checks. Device support also depends on the kernel and Zygisk requirements above.
+
+| Policy sync | Example builds |
+| --- | --- |
+| Native snapshots and events | KernelSU v3.3.2, BakaSU v1.0.0, FinaSU v2.2.0 |
+| Pending UID checks | KernelSU v3.3.0–3.3.1, KernelSU-Next v3.4.2, SukiSU Nova v3.0.0, YukiSU v1.9.0, KazeSU v1.0.2, MKSU v9.9.9, SakiSU v4.3.0-sakisu.1 |
+
+When either capability is unavailable, the supervisor checks only UIDs with pending notifications about once a second. It skips these queries while idle. Check `/data/adb/ksuprompt/supervisor.log` for the active mode.
 
 ### Late-Load & Soft Reboot Notes
 

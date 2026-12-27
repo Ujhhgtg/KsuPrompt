@@ -176,7 +176,10 @@ pub fn bpf_prog_load_kprobe(name: &str, insns: &[u8], license: &str) -> Result<O
     }
 
     let err = io::Error::last_os_error();
-    let end = log_buf.iter().position(|&b| b == 0).unwrap_or(log_buf.len());
+    let end = log_buf
+        .iter()
+        .position(|&b| b == 0)
+        .unwrap_or(log_buf.len());
     let vlog = String::from_utf8_lossy(&log_buf[..end]);
     bail!("bpf(BPF_PROG_LOAD) failed for {name}: {err}\nverifier log:\n{vlog}");
 }
@@ -196,7 +199,9 @@ impl Drop for KprobeAttachment {
                 if fs::OpenOptions::new()
                     .append(true)
                     .open(&p)
-                    .and_then(|mut f| std::io::Write::write_all(&mut f, format!("-:{ev}\n").as_bytes()))
+                    .and_then(|mut f| {
+                        std::io::Write::write_all(&mut f, format!("-:{ev}\n").as_bytes())
+                    })
                     .is_ok()
                 {
                     break;

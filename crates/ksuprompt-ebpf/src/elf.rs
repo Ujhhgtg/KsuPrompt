@@ -67,17 +67,23 @@ struct Sym {
 }
 
 fn read_u16(b: &[u8], off: usize) -> Result<u16> {
-    let slice = b.get(off..off + 2).ok_or_else(|| anyhow::anyhow!("ELF truncated at {off}"))?;
+    let slice = b
+        .get(off..off + 2)
+        .ok_or_else(|| anyhow::anyhow!("ELF truncated at {off}"))?;
     Ok(u16::from_le_bytes(slice.try_into().unwrap()))
 }
 
 fn read_u32(b: &[u8], off: usize) -> Result<u32> {
-    let slice = b.get(off..off + 4).ok_or_else(|| anyhow::anyhow!("ELF truncated at {off}"))?;
+    let slice = b
+        .get(off..off + 4)
+        .ok_or_else(|| anyhow::anyhow!("ELF truncated at {off}"))?;
     Ok(u32::from_le_bytes(slice.try_into().unwrap()))
 }
 
 fn read_u64(b: &[u8], off: usize) -> Result<u64> {
-    let slice = b.get(off..off + 8).ok_or_else(|| anyhow::anyhow!("ELF truncated at {off}"))?;
+    let slice = b
+        .get(off..off + 8)
+        .ok_or_else(|| anyhow::anyhow!("ELF truncated at {off}"))?;
     Ok(u64::from_le_bytes(slice.try_into().unwrap()))
 }
 

@@ -178,6 +178,10 @@ mod tests {
         let decoded2: SupervisorToHost = read_frame(&mut cursor).unwrap().unwrap();
         assert_eq!(decoded1, msg);
         assert_eq!(decoded2, status);
-        assert!(read_frame::<_, SupervisorToHost>(&mut cursor).unwrap().is_none());
+        assert!(
+            read_frame::<_, SupervisorToHost>(&mut cursor)
+                .unwrap()
+                .is_none()
+        );
     }
 }

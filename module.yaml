@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/KernelSU-Modules/tools/main/schemas/module.schema.json
+schemaVersion: 1
+id: ksuprompt
+name: KsuPrompt
+summary: Async KernelSU su authorization notifications via eBPF kprobes and Zygisk system_server bridge
+description: README.md
+license: MIT
+homepage: https://github.com/Ujhhgtg/KsuPrompt
+support: https://github.com/Ujhhgtg/KsuPrompt/issues
+tags:
+  - kernelsu
+  - root
+  - notification
+  - ebpf
+  - zygisk
+icon: assets/icon.png
+metamodule: false
+authors:
+  - name: Ujhhgtg
+    url: https://github.com/Ujhhgtg
+compatibility:
+  androidMinApi: 30
+  architectures:
+    - arm64-v8a
+release:
+  assetPattern: "ksuprompt-*-release-arm64.zip"

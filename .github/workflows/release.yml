@@ -106,12 +106,20 @@ jobs:
           done
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.ver.outputs.tag }}
-          name: KsuPrompt ${{ steps.ver.outputs.tag }}
-          generate_release_notes: true
-          prerelease: ${{ contains(steps.ver.outputs.tag, '-') }}
-          files: |
-            dist/ksuprompt-*.zip
-            dist/ksuprompt-*.zip.sha256
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          IS_PRERELEASE: ${{ contains(steps.ver.outputs.tag, '-') }}
+        run: |
+          # Immutable GitHub releases lock assets on publish; `gh release create`
+          # creates a draft, uploads all assets, and then publishes the release.
+          ARGS=(
+            "$TAG"
+            --title "KsuPrompt $TAG"
+            --generate-notes
+            --verify-tag
+          )
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            ARGS+=(--prerelease)
+          fi
+          gh release create "${ARGS[@]}" dist/ksuprompt-*.zip dist/ksuprompt-*.zip.sha256

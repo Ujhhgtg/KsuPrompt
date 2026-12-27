@@ -4,9 +4,11 @@
 [![Release](https://img.shields.io/github/v/release/Ujhhgtg/KsuPrompt)](https://github.com/Ujhhgtg/KsuPrompt/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
+English | [简体中文](README.zh-CN.md)
+
 Asynchronous `su` authorization notifications for **KernelSU** and compatible forks on ARM64 Android devices.
 
-When an unauthorized app attempts to execute `/system/bin/su`, **KsuPrompt** observes the attempt via a lightweight eBPF kprobe and posts a high-priority notification. Choose **Allow**, **Allow & Restart**, or **Ignore**. You can review and revoke grants in your KernelSU manager.
+When an unauthorized app attempts to execute `/system/bin/su`, **KsuPrompt** observes the attempt via a lightweight eBPF kprobe and posts a notification. Choose **Allow**, **Allow & Restart**, or **Ignore**. You can review and revoke grants in your KernelSU manager.
 
 ## Features
 
@@ -87,7 +89,7 @@ KsuPrompt stores `settings.json` and `ignored.json` under `/data/adb/ksuprompt/`
 ### Prerequisites
 
 - Rust toolchain with `aarch64-linux-android` target
-- Clang with BPF backend (`clang -target bpf`)
+- Clang with BPF backend
 - Android SDK Platform 36 or newer and Android NDK
 - JDK 17+ and Gradle 9+
 - Python 3

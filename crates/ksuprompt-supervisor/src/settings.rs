@@ -72,8 +72,8 @@ mod tests {
             std::env::temp_dir().join(format!("ksuprompt-settings-{}.json", std::process::id()));
         let mut store = SettingsStore::load(path.clone());
         assert_eq!(store.current(), Settings::default());
-        assert!(store.should_toast(10123, 0));
-        assert!(store.should_toast(10123, 1));
+        assert!(!store.should_toast(10123, 0));
+        assert!(!store.should_toast(10123, 1));
         let mut next = Settings {
             prefer_live: false,
             root_toast: true,

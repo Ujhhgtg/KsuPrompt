@@ -75,7 +75,7 @@ Tap **Action** on KsuPrompt in KernelSU Manager and expand the settings notifica
 | Setting | Default | Behavior |
 | --- | --- | --- |
 | Prefer Live Updates for su | On | Requests Android 16+ Live Updates for new authorization prompts when permitted. |
-| Show Toast on su success | On | Shows the app name when a KernelSU-authorized app switches to UID 0. |
+| Show Toast on su success | Off | Shows the app name when a KernelSU-authorized app switches to UID 0. |
 | Suppress duplicate Toasts | Off | Shows at most one Toast per full UID every three seconds. |
 
 KsuPrompt stores `settings.json` and `ignored.json` under `/data/adb/ksuprompt/`. Upgrades preserve both files. Uninstalling the module removes them.

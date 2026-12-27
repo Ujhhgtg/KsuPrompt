@@ -23,7 +23,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             prefer_live: true,
-            root_toast: true,
+            root_toast: false,
             dedup_toast: false,
         }
     }

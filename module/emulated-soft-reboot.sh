@@ -60,10 +60,10 @@ HOST_LOCK="$DATA_DIR/host.lock"
 stop_by_lock "$SUP_LOCK"
 stop_by_lock "$HOST_LOCK"
 
-# Wait up to 2.0s (well within KernelSU's 5s shared emulated-soft-reboot deadline).
+# Keep graceful shutdown within 1s because KernelSU shares a 5s deadline across modules.
 attempt=0
 while is_lock_held "$SUP_LOCK" || is_lock_held "$HOST_LOCK"; do
-    if [ "$attempt" -ge 20 ]; then
+    if [ "$attempt" -ge 10 ]; then
         force_kill_by_lock "$SUP_LOCK"
         force_kill_by_lock "$HOST_LOCK"
         break
